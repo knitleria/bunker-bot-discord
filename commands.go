@@ -30,7 +30,9 @@ var commands = []*discordgo.ApplicationCommand{
 	},
 	{Name: "generate", Description: "Generate character card for all the players (without sending, for admin only)"},
 	{Name: "preview", Description: "Preview character card for all the players (without sending, for admin only)"},
-	{Name: "regenerate", Description: "Regenerate character card for all the players (without sending, for admin only)"},
+	{Name: "regenerate", Description: "Regenerate cards or a group (admin only)", Options: []*discordgo.ApplicationCommandOption{
+		{Name: "target", Description: "Group to regenerate", Type: discordgo.ApplicationCommandOptionString, Required: true, Choices: append([]*discordgo.ApplicationCommandOptionChoice{{Name: "Все", Value: "all"}}, targetChoices()...)},
+	}},
 	{Name: "setstat", Description: "Set player`s stats (admin only)",
 		Options: []*discordgo.ApplicationCommandOption{
 			{

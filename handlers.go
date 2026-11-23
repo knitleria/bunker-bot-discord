@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"unicode/utf16"
 )
 
 // Response state belongs to one interaction, never to the shared Bot.
@@ -21,6 +22,8 @@ func (r *interactionResponder) respond(content string) error {
 	if r.acknowledged {
 		return r.editResponse(content)
 	}
+	chunks := splitResponse(content)
+	content = chunks[0]
 	err := r.session.InteractionRespond(r.interaction.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{Content: content, Flags: discordgo.MessageFlagsEphemeral},
@@ -30,7 +33,7 @@ func (r *interactionResponder) respond(content string) error {
 		return err
 	}
 	r.acknowledged = true
-	return nil
+	return r.followups(chunks[1:])
 }
 
 func (r *interactionResponder) deferResponse() error {
@@ -53,11 +56,39 @@ func (r *interactionResponder) editResponse(content string) error {
 	if !r.acknowledged {
 		return fmt.Errorf("interaction has not been acknowledged")
 	}
+	chunks := splitResponse(content)
+	content = chunks[0]
 	_, err := r.session.InteractionResponseEdit(r.interaction.Interaction, &discordgo.WebhookEdit{Content: &content})
 	if err != nil {
 		log.Printf("Discord response edit failed: %v", err)
+		return err
 	}
-	return err
+	return r.followups(chunks[1:])
+}
+
+// Count UTF-16 units conservatively so non-BMP characters also fit Discord's limit.
+func splitResponse(content string) []string {
+	var chunks []string
+	start, units := 0, 0
+	for index, char := range content {
+		width := utf16.RuneLen(char)
+		if units+width > 1900 {
+			chunks = append(chunks, content[start:index])
+			start, units = index, 0
+		}
+		units += width
+	}
+	return append(chunks, content[start:])
+}
+
+func (r *interactionResponder) followups(chunks []string) error {
+	for _, content := range chunks {
+		if _, err := r.session.FollowupMessageCreate(r.interaction.Interaction, false, &discordgo.WebhookParams{Content: content, Flags: discordgo.MessageFlagsEphemeral}); err != nil {
+			log.Printf("Discord followup failed: %v", err)
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) {
@@ -94,6 +125,8 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 		b.onPreview(r)
 	case "regenerate":
 		b.onRegenerate(r)
+	case "setstat":
+		b.onSetStat(r)
 	default:
 		r.respond("Unknown or unavailable command.")
 	}
@@ -170,10 +203,7 @@ func (b *Bot) onUpload(r *interactionResponder) {
 		return
 	}
 	if err := b.store.Update(i.GuildID, func(g *Game) error {
-		g.Players = cf.Players
-		g.Pools = cf.Pools
-		g.Started = false
-		return nil
+		return g.upload(cf)
 	}); err != nil {
 		r.editResponse("Error updating store: " + err.Error())
 		return
@@ -193,7 +223,11 @@ func (b *Bot) onPlayers(r *interactionResponder) {
 		var sb strings.Builder
 		fmt.Fprintln(&sb, "Players:")
 		for _, player := range g.Players {
-			fmt.Fprintf(&sb, "%s: %s\n", player.Nickname, player.Stats)
+			status := "not linked"
+			if player.DiscordID != "" {
+				status = "linked"
+			}
+			fmt.Fprintf(&sb, "%s: %s\n", player.Nickname, status)
 		}
 		text = sb.String()
 		return nil
@@ -217,7 +251,7 @@ func (b *Bot) onMyStats(r *interactionResponder) {
 	if err := b.store.Read(r.interaction.GuildID, func(g *Game) error {
 		for _, player := range g.Players {
 			if player.DiscordID == u.ID {
-				if len(player.Stats) == 0 {
+				if !g.Dealt {
 					msg = "You have not set your stats yet"
 				} else {
 					msg = formatStats(player)
@@ -254,25 +288,11 @@ func (b *Bot) onJoin(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	var found bool
-	if err := b.store.Update(i.GuildID, func(g *Game) error {
-		for _, p := range g.Players {
-			if strings.EqualFold(p.Nickname, nick) {
-				p.DiscordID = u.ID
-				found = true
-				break
-			}
-		}
-		return nil
-	}); err != nil {
+	if err := b.store.Update(i.GuildID, func(g *Game) error { return g.join(nick, u.ID) }); err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
-	if found {
-		r.editResponse("You have joined the game as " + nick)
-	} else {
-		r.editResponse("You are not a player in this game")
-	}
+	r.editResponse("You have joined the game as " + nick)
 }
 
 func (b *Bot) onGenerate(r *interactionResponder) {
@@ -290,12 +310,17 @@ func (b *Bot) generateCards(r *interactionResponder, regenerate bool) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	if err := b.store.Update(r.interaction.GuildID, func(g *Game) error {
-		rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-		if regenerate {
-			return rerollGroup(g.Players, "all", g.Pools, rng)
+	target := "all"
+	if regenerate {
+		var ok bool
+		target, ok = stringOption(r.interaction, "target")
+		if !ok {
+			r.editResponse("Please provide a target group.")
+			return
 		}
-		return dealAll(g.Players, g.Pools, rng)
+	}
+	if err := b.store.Update(r.interaction.GuildID, func(g *Game) error {
+		return g.generate(regenerate, target, rand.New(rand.NewSource(time.Now().UnixNano())))
 	}); err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
@@ -312,11 +337,46 @@ func (b *Bot) onPreview(r *interactionResponder) {
 	}
 	var text string
 	if err := b.store.Read(r.interaction.GuildID, func(g *Game) error {
-		text = formatBoard(g.Players)
+		if !g.Dealt {
+			text = "Cards have not been generated. Use /generate first."
+		} else {
+			text = formatBoard(g.Players)
+		}
 		return nil
 	}); err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
 	r.editResponse(text)
+}
+
+func stringOption(i *discordgo.InteractionCreate, name string) (string, bool) {
+	option := options(i)[name]
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionString {
+		return "", false
+	}
+	value, ok := option.Value.(string)
+	value = strings.TrimSpace(value)
+	return value, ok && value != ""
+}
+
+func (b *Bot) onSetStat(r *interactionResponder) {
+	if !b.requireAdmin(r) {
+		return
+	}
+	nickname, nickOK := stringOption(r.interaction, "nickname")
+	stat, statOK := stringOption(r.interaction, "stat")
+	value, valueOK := stringOption(r.interaction, "value")
+	if !nickOK || !statOK || !valueOK {
+		r.respond("Please provide nickname, stat and a nonempty value.")
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	if err := b.store.Update(r.interaction.GuildID, func(g *Game) error { return g.setStat(nickname, stat, value) }); err != nil {
+		r.editResponse("Error: " + err.Error())
+		return
+	}
+	r.editResponse("Character card updated successfully. Use /preview to preview the cards.")
 }

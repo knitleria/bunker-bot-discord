@@ -9,9 +9,10 @@ import (
 )
 
 type Game struct {
-	Players []*Player         `json:"players"`
+	Players []*Player           `json:"players"`
 	Pools   map[string][]string `json:"pools"`
-	Started bool              `json:"started"`
+	Dealt   bool                `json:"dealt"`
+	Started bool                `json:"started"`
 }
 
 type Store struct {
@@ -65,8 +66,8 @@ func (s *Store) gameLocked(guildID string) *Game {
 	return g
 }
 
-func (s *Store) saveLocked(guildID string) error {
-	data, err := json.MarshalIndent(s.games[guildID], "", "  ")
+func (s *Store) saveLocked(guildID string, g *Game) error {
+	data, err := json.MarshalIndent(g, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -77,10 +78,23 @@ func (s *Store) Update(guildID string, f func(*Game) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := s.gameLocked(guildID)
-	if err := f(g); err != nil {
+	candidate := &Game{Started: g.Started, Dealt: g.Dealt, Players: make([]*Player, len(g.Players)), Pools: make(map[string][]string, len(g.Pools))}
+	for i, p := range g.Players {
+		if p != nil {
+			candidate.Players[i] = p.Clone()
+		}
+	}
+	for key, values := range g.Pools {
+		candidate.Pools[key] = append([]string(nil), values...)
+	}
+	if err := f(candidate); err != nil {
 		return err
 	}
-	return s.saveLocked(guildID)
+	if err := s.saveLocked(guildID, candidate); err != nil {
+		return err
+	}
+	s.games[guildID] = candidate
+	return nil
 }
 
 func (s *Store) Read(guildID string, f func(*Game) error) error {

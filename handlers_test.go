@@ -64,7 +64,7 @@ func newHandlerTest(t *testing.T) (*Bot, *discordgo.Session, *[]recordedResponse
 	if err := dealAll(cf.Players, cf.Pools, testRNG(1)); err != nil {
 		t.Fatal(err)
 	}
-	store.games["guild"] = &Game{Players: cf.Players, Pools: cf.Pools}
+	store.games["guild"] = &Game{Players: cf.Players, Pools: cf.Pools, Dealt: true}
 	calls := new([]recordedResponse)
 	session, err := discordgo.New("Bot test")
 	if err != nil {
@@ -76,7 +76,7 @@ func newHandlerTest(t *testing.T) (*Bot, *discordgo.Session, *[]recordedResponse
 			t.Fatal(err)
 		}
 		*calls = append(*calls, recordedResponse{req.Method, req.URL.Path, body})
-		if req.Method == http.MethodPost {
+		if strings.HasSuffix(req.URL.Path, "/callback") {
 			return fakeHTTPResponse(http.StatusNoContent, ""), nil
 		}
 		return fakeHTTPResponse(http.StatusOK, "{}"), nil
@@ -133,6 +133,12 @@ func TestCommandResponses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
 			i := commandInteraction(tc.name)
+			if tc.name == "generate" {
+				bot.store.games["guild"].Dealt = false
+			}
+			if tc.name == "regenerate" {
+				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "all"})
+			}
 			if tc.name == "join" {
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "nickname", Type: discordgo.ApplicationCommandOptionString, Value: "Иван"})
 			}
@@ -149,6 +155,12 @@ func TestGenerateResponsesOnErrors(t *testing.T) {
 				bot, session, calls := newHandlerTest(t)
 				i := commandInteraction(command)
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "nickname", Type: discordgo.ApplicationCommandOptionString, Value: "Иван"})
+				if command == "generate" {
+					bot.store.games["guild"].Dealt = false
+				}
+				if command == "regenerate" {
+					setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "all"})
+				}
 				if failure == "empty game" {
 					bot.store.games["guild"] = &Game{}
 				} else {
@@ -200,7 +212,7 @@ func TestCommandsRequireGuild(t *testing.T) {
 }
 
 func TestAdminCommandsDenyNonAdmin(t *testing.T) {
-	for _, command := range []string{"upload", "players", "generate", "preview", "regenerate"} {
+	for _, command := range []string{"upload", "players", "generate", "preview", "regenerate", "setstat"} {
 		t.Run(command, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
 			bot.store = nil
