@@ -64,7 +64,7 @@ var commands = []*discordgo.ApplicationCommand{
 				Name:        "target",
 				Description: "Target stat to reroll",
 				Required:    true,
-				Choices:     statChoices(),
+				Choices:     targetChoices(),
 			},
 		},
 	},
@@ -109,10 +109,6 @@ func statChoices() []*discordgo.ApplicationCommandOptionChoice {
 }
 
 func registerCommands(s *discordgo.Session, appID string, guildID string) error {
-	for _, command := range commands {
-		if _, err := s.ApplicationCommandCreate(appID, guildID, command); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := s.ApplicationCommandBulkOverwrite(appID, guildID, commands)
+	return err
 }

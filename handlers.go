@@ -104,11 +104,21 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 	}()
 
 	name := i.ApplicationCommandData().Name
-	if name != "whoami" && i.GuildID == "" {
+	if name != "whoami" && name != "ping" && i.GuildID == "" {
 		r.respond("This command can only be used in a server.")
 		return
 	}
 	switch name {
+	case "ping":
+		r.respond("Pong!")
+	case "send":
+		b.onSend(r)
+	case "start":
+		b.onStart(r)
+	case "reroll":
+		b.onReroll(r)
+	case "reset":
+		b.onReset(r)
 	case "whoami":
 		b.onWhoami(r)
 	case "upload":

@@ -330,7 +330,7 @@ func TestRecoverRespondsBeforeAndAfterAcknowledgment(t *testing.T) {
 }
 
 func TestFailedDeferStopsWork(t *testing.T) {
-	for _, command := range []string{"upload", "players", "mystats", "join", "generate", "preview", "regenerate"} {
+	for _, command := range []string{"upload", "players", "mystats", "join", "generate", "preview", "regenerate", "send", "start", "reroll", "reset"} {
 		t.Run(command, func(t *testing.T) {
 			bot, session, _ := newHandlerTest(t)
 			game := bot.store.games["guild"]
@@ -344,6 +344,12 @@ func TestFailedDeferStopsWork(t *testing.T) {
 			}
 			if command == "join" {
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "nickname", Type: discordgo.ApplicationCommandOptionString, Value: "Мария"})
+			}
+			if command == "reroll" {
+				i = rerollInteraction("health")
+			}
+			if command == "reset" {
+				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "confirm", Type: discordgo.ApplicationCommandOptionBoolean, Value: true})
 			}
 			count := 0
 			session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

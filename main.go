@@ -43,8 +43,8 @@ func main() {
 
 func (b *Bot) onReady(s *discordgo.Session, r *discordgo.Ready) {
 	fmt.Println("Logged in as", r.User.Username)
-	if err := registerCommands(s, s.State.User.ID, b.Config.GuildID); err != nil {
-		log.Fatal(err)
+	if err := registerCommands(s, r.User.ID, b.Config.GuildID); err != nil {
+		log.Printf("Command registration failed; will retry on the next Ready event or restart: %v", err)
 		return
 	}
 	fmt.Println("Commands registered")
