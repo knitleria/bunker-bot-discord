@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type ConfigFile struct {
@@ -15,8 +16,17 @@ type ConfigFile struct {
 
 var requiredPools = []string{"gender", "age", "fertility", "health", "profession", "hobby", "baggage", "facts"}
 
+const attachmentLimit = 1 << 20
+const attachmentTimeout = 15 * time.Second
+
 func downloadAttachment(url string) ([]byte, error) {
-	resp, err := http.Get(url)
+	client := *http.DefaultClient
+	client.Timeout = attachmentTimeout
+	return downloadAttachmentWithClient(url, &client)
+}
+
+func downloadAttachmentWithClient(url string, client *http.Client) ([]byte, error) {
+	resp, err := client.Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -24,7 +34,14 @@ func downloadAttachment(url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to download attachment: %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, attachmentLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > attachmentLimit {
+		return nil, fmt.Errorf("attachment exceeds %d bytes", attachmentLimit)
+	}
+	return data, nil
 }
 
 func parseConfigFile(data []byte) (*ConfigFile, error) {

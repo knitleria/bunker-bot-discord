@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,22 +49,43 @@ func (s *Store) loadAll() error {
 		if err != nil {
 			return err
 		}
-		g := &Game{}
-		if err := json.Unmarshal(data, g); err != nil {
-			return err
+		g, err := decodeSavedGame(data)
+		if err != nil {
+			return fmt.Errorf("load %s: %w", entry.Name(), err)
 		}
 		s.games[strings.TrimSuffix(entry.Name(), ".json")] = g
 	}
 	return nil
 }
 
-func (s *Store) gameLocked(guildID string) *Game {
-	g := s.games[guildID]
+// cloneGame preserves nil values while detaching every mutable field.
+func cloneGame(g *Game) *Game {
 	if g == nil {
-		g = &Game{}
-		s.games[guildID] = g
+		return &Game{}
 	}
-	return g
+	out := &Game{Started: g.Started, Dealt: g.Dealt}
+	if g.Players != nil {
+		out.Players = make([]*Player, len(g.Players))
+		for i, p := range g.Players {
+			if p != nil {
+				out.Players[i] = p.Clone()
+				if p.Stats == nil {
+					out.Players[i].Stats = nil
+				}
+			}
+		}
+	}
+	if g.Pools != nil {
+		out.Pools = make(map[string][]string, len(g.Pools))
+		for key, values := range g.Pools {
+			if values == nil {
+				out.Pools[key] = nil
+			} else {
+				out.Pools[key] = append([]string{}, values...)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Store) saveLocked(guildID string, g *Game) error {
@@ -71,38 +93,99 @@ func (s *Store) saveLocked(guildID string, g *Game) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.dir, guildID+".json"), data, 0644)
+	file, err := os.CreateTemp(s.dir, "."+guildID+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	temporary := file.Name()
+	defer os.Remove(temporary)
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporary, filepath.Join(s.dir, guildID+".json"))
 }
 
 func (s *Store) Update(guildID string, f func(*Game) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	g := s.gameLocked(guildID)
-	candidate := &Game{Started: g.Started, Dealt: g.Dealt, Players: make([]*Player, len(g.Players)), Pools: make(map[string][]string, len(g.Pools))}
-	for i, p := range g.Players {
-		if p != nil {
-			candidate.Players[i] = p.Clone()
-		}
-	}
-	for key, values := range g.Pools {
-		candidate.Pools[key] = append([]string(nil), values...)
-	}
+	candidate := cloneGame(s.games[guildID])
 	if err := f(candidate); err != nil {
 		return err
 	}
-	if err := s.saveLocked(guildID, candidate); err != nil {
+	// The callback may retain its argument or assign objects supplied by a caller.
+	// Publish a detached copy only after the atomic file replacement succeeds.
+	committed := cloneGame(candidate)
+	if err := s.saveLocked(guildID, committed); err != nil {
 		return err
 	}
-	s.games[guildID] = candidate
+	s.games[guildID] = committed
 	return nil
 }
 
 func (s *Store) Read(guildID string, f func(*Game) error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	g := s.gameLocked(guildID)
-	if err := f(g); err != nil {
-		return err
+	snapshot := cloneGame(s.games[guildID])
+	s.mu.Unlock()
+	return f(snapshot)
+}
+
+// Legacy saves without dealt infer it only from complete cards. Partial cards
+// and contradictory explicit states are rejected instead of silently repaired.
+func decodeSavedGame(data []byte) (*Game, error) {
+	var g *Game
+	if err := json.Unmarshal(data, &g); err != nil || g == nil {
+		return nil, fmt.Errorf("invalid JSON game")
 	}
-	return nil
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("invalid JSON game")
+	}
+	raw, explicit := fields["dealt"]
+	if explicit && string(raw) == "null" {
+		return nil, fmt.Errorf("invalid dealt state")
+	}
+	if len(g.Players) == 0 && len(g.Pools) == 0 {
+		if g.Dealt || g.Started {
+			return nil, fmt.Errorf("empty game has active state")
+		}
+		return g, nil
+	}
+	if err := validatePlayers(g.Players); err != nil {
+		return nil, fmt.Errorf("invalid players")
+	}
+	pools, err := normalizePools(g.Pools, requiredPools)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pools")
+	}
+	g.Pools = pools
+	hasStats := false
+	for _, p := range g.Players {
+		p.Nickname = strings.TrimSpace(p.Nickname)
+		p.DiscordID = strings.TrimSpace(p.DiscordID)
+		if len(p.Stats) > 0 {
+			hasStats = true
+		}
+	}
+	if !explicit {
+		g.Dealt = hasStats
+	}
+	if g.Started && !g.Dealt {
+		return nil, fmt.Errorf("started game has no cards")
+	}
+	if g.Dealt {
+		if err := g.validateCards(); err != nil {
+			return nil, fmt.Errorf("invalid cards")
+		}
+	} else if hasStats {
+		return nil, fmt.Errorf("undealt game contains cards")
+	}
+	return g, nil
 }
