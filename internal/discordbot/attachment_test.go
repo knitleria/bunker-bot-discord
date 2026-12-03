@@ -1,4 +1,4 @@
-package main
+package discordbot
 
 import (
 	"bytes"
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	gamemodel "bunker_bot_discord/internal/game"
 )
 
 type trackedBody struct {
@@ -112,14 +114,14 @@ func TestDownloadAttachmentSetsTimeoutWithoutChangingDefaultClient(t *testing.T)
 }
 
 func TestInvalidAttachmentNeverReplacesExistingGame(t *testing.T) {
-	config, err := os.ReadFile("testdata/config.example.json")
+	config, err := os.ReadFile("../../testdata/config.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, payload := range []string{"{", `{"players":[null],"pools":{}}`, string(config) + strings.Repeat(" ", attachmentLimit)} {
 		t.Run(stringValue(len(payload)), func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
-			if err := bot.store.Update("guild", func(g *Game) error { return nil }); err != nil {
+			if err := bot.store.Update("guild", func(g *gamemodel.Game) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			before := gameJSON(t, bot.store.games["guild"])

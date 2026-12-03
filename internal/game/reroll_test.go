@@ -1,4 +1,4 @@
-package main
+package game
 
 import (
 	"fmt"
@@ -30,7 +30,7 @@ func TestUniqueDrawSingleValue(t *testing.T) {
 
 func TestRerollMayKeepPreviousValue(t *testing.T) {
 	players := []*Player{{Nickname: "Alice", Stats: map[string]string{StatHealth: "Healthy", StatHobby: "Chess"}}}
-	if err := rerollGroup(players, "health", map[string][]string{"health": {"Healthy"}}, testRNG(1)); err != nil {
+	if err := RerollGroup(players, "health", map[string][]string{"health": {"Healthy"}}, testRNG(1)); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{StatHealth: "Healthy", StatHobby: "Chess"}
@@ -50,7 +50,7 @@ func TestDealAllNormalizesPoolsWithoutChangingInputs(t *testing.T) {
 		before[key] = append([]string(nil), values...)
 	}
 	players := []*Player{{Nickname: "Alice"}, {Nickname: "Bob"}, {Nickname: "Carol"}}
-	if err := dealAll(players, pools, testRNG(1)); err != nil {
+	if err := DealAll(players, pools, testRNG(1)); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range players {
@@ -108,12 +108,12 @@ func TestUniqueDraw(t *testing.T) {
 func TestDealAll(t *testing.T) {
 	for _, n := range []int{0, 1, 4, 20} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			cf := exampleConfig(t)
+			cf := exampleGame(t)
 			players := make([]*Player, n)
 			for i := range players {
 				players[i] = &Player{Nickname: fmt.Sprint(i)}
 			}
-			err := dealAll(players, cf.Pools, testRNG(42))
+			err := DealAll(players, cf.Pools, testRNG(42))
 			if n == 0 {
 				if err == nil {
 					t.Fatal("expected no-player error")
@@ -173,7 +173,7 @@ func TestSmallFactPools(t *testing.T) {
 			for i := range players {
 				players[i] = &Player{Nickname: fmt.Sprint(i)}
 			}
-			if err := rerollGroup(players, "facts", map[string][]string{"facts": pool}, testRNG(seed)); err != nil {
+			if err := RerollGroup(players, "facts", map[string][]string{"facts": pool}, testRNG(seed)); err != nil {
 				t.Fatal(err)
 			}
 			counts := make(map[string]int)
@@ -196,13 +196,13 @@ func TestSmallFactPools(t *testing.T) {
 func TestRerollOnlyChangesSelectedGroup(t *testing.T) {
 	for group, keys := range RerollGroups {
 		t.Run(group, func(t *testing.T) {
-			cf := exampleConfig(t)
+			cf := exampleGame(t)
 			for _, p := range cf.Players {
 				for _, key := range AllStatKeys {
 					p.Stats[key] = "previous " + key
 				}
 			}
-			if err := rerollGroup(cf.Players, group, cf.Pools, testRNG(1)); err != nil {
+			if err := RerollGroup(cf.Players, group, cf.Pools, testRNG(1)); err != nil {
 				t.Fatal(err)
 			}
 			selected := make(map[string]bool)
@@ -224,7 +224,7 @@ func TestRerollOnlyChangesSelectedGroup(t *testing.T) {
 func TestGenerationRejectsInputWithoutMutation(t *testing.T) {
 	for _, name := range []string{"empty players", "null player", "duplicate nickname", "empty nickname", "duplicate ID", "unknown group", "missing pool", "blank pool", "one fact", "nil random"} {
 		t.Run(name, func(t *testing.T) {
-			cf := exampleConfig(t)
+			cf := exampleGame(t)
 			group := "all"
 			rng := testRNG(1)
 			for _, p := range cf.Players {
@@ -259,7 +259,7 @@ func TestGenerationRejectsInputWithoutMutation(t *testing.T) {
 					before[i] = p.Clone()
 				}
 			}
-			if err := rerollGroup(cf.Players, group, cf.Pools, rng); err == nil {
+			if err := RerollGroup(cf.Players, group, cf.Pools, rng); err == nil {
 				t.Fatal("expected validation error")
 			}
 			if !reflect.DeepEqual(before, append([]*Player{}, cf.Players...)) {
@@ -270,11 +270,11 @@ func TestGenerationRejectsInputWithoutMutation(t *testing.T) {
 }
 
 func TestGenerationReproducible(t *testing.T) {
-	a, b := exampleConfig(t), exampleConfig(t)
-	if err := dealAll(a.Players, a.Pools, testRNG(7)); err != nil {
+	a, b := exampleGame(t), exampleGame(t)
+	if err := DealAll(a.Players, a.Pools, testRNG(7)); err != nil {
 		t.Fatal(err)
 	}
-	if err := dealAll(b.Players, b.Pools, testRNG(7)); err != nil {
+	if err := DealAll(b.Players, b.Pools, testRNG(7)); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(a, b) {

@@ -1,4 +1,4 @@
-package main
+package jsonstore
 
 import (
 	"encoding/json"
@@ -7,19 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-)
 
-type Game struct {
-	Players []*Player           `json:"players"`
-	Pools   map[string][]string `json:"pools"`
-	Dealt   bool                `json:"dealt"`
-	Started bool                `json:"started"`
-}
+	"bunker_bot_discord/internal/game"
+)
 
 type Store struct {
 	mu    sync.Mutex
 	dir   string
-	games map[string]*Game
+	games map[string]*game.Game
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -28,7 +23,7 @@ func NewStore(dir string) (*Store, error) {
 	}
 	s := &Store{
 		dir:   dir,
-		games: make(map[string]*Game),
+		games: make(map[string]*game.Game),
 	}
 	if err := s.loadAll(); err != nil {
 		return nil, err
@@ -58,37 +53,7 @@ func (s *Store) loadAll() error {
 	return nil
 }
 
-// cloneGame preserves nil values while detaching every mutable field.
-func cloneGame(g *Game) *Game {
-	if g == nil {
-		return &Game{}
-	}
-	out := &Game{Started: g.Started, Dealt: g.Dealt}
-	if g.Players != nil {
-		out.Players = make([]*Player, len(g.Players))
-		for i, p := range g.Players {
-			if p != nil {
-				out.Players[i] = p.Clone()
-				if p.Stats == nil {
-					out.Players[i].Stats = nil
-				}
-			}
-		}
-	}
-	if g.Pools != nil {
-		out.Pools = make(map[string][]string, len(g.Pools))
-		for key, values := range g.Pools {
-			if values == nil {
-				out.Pools[key] = nil
-			} else {
-				out.Pools[key] = append([]string{}, values...)
-			}
-		}
-	}
-	return out
-}
-
-func (s *Store) saveLocked(guildID string, g *Game) error {
+func (s *Store) saveLocked(guildID string, g *game.Game) error {
 	data, err := json.MarshalIndent(g, "", "  ")
 	if err != nil {
 		return err
@@ -113,16 +78,16 @@ func (s *Store) saveLocked(guildID string, g *Game) error {
 	return os.Rename(temporary, filepath.Join(s.dir, guildID+".json"))
 }
 
-func (s *Store) Update(guildID string, f func(*Game) error) error {
+func (s *Store) Update(guildID string, f func(*game.Game) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	candidate := cloneGame(s.games[guildID])
+	candidate := game.Clone(s.games[guildID])
 	if err := f(candidate); err != nil {
 		return err
 	}
 	// The callback may retain its argument or assign objects supplied by a caller.
 	// Publish a detached copy only after the atomic file replacement succeeds.
-	committed := cloneGame(candidate)
+	committed := game.Clone(candidate)
 	if err := s.saveLocked(guildID, committed); err != nil {
 		return err
 	}
@@ -130,17 +95,17 @@ func (s *Store) Update(guildID string, f func(*Game) error) error {
 	return nil
 }
 
-func (s *Store) Read(guildID string, f func(*Game) error) error {
+func (s *Store) Read(guildID string, f func(*game.Game) error) error {
 	s.mu.Lock()
-	snapshot := cloneGame(s.games[guildID])
+	snapshot := game.Clone(s.games[guildID])
 	s.mu.Unlock()
 	return f(snapshot)
 }
 
 // Legacy saves without dealt infer it only from complete cards. Partial cards
 // and contradictory explicit states are rejected instead of silently repaired.
-func decodeSavedGame(data []byte) (*Game, error) {
-	var g *Game
+func decodeSavedGame(data []byte) (*game.Game, error) {
+	var g *game.Game
 	if err := json.Unmarshal(data, &g); err != nil || g == nil {
 		return nil, fmt.Errorf("invalid JSON game")
 	}
@@ -158,10 +123,12 @@ func decodeSavedGame(data []byte) (*Game, error) {
 		}
 		return g, nil
 	}
-	if err := validatePlayers(g.Players); err != nil {
-		return nil, fmt.Errorf("invalid players")
+	if len(g.Players) > 0 {
+		if err := game.ValidatePlayers(g.Players); err != nil {
+			return nil, fmt.Errorf("invalid players")
+		}
 	}
-	pools, err := normalizePools(g.Pools, requiredPools)
+	pools, err := game.NormalizePools(g.Pools, game.RequiredPools)
 	if err != nil {
 		return nil, fmt.Errorf("invalid pools")
 	}
@@ -181,7 +148,7 @@ func decodeSavedGame(data []byte) (*Game, error) {
 		return nil, fmt.Errorf("started game has no cards")
 	}
 	if g.Dealt {
-		if err := g.validateCards(); err != nil {
+		if err := g.ValidateCards(); err != nil {
 			return nil, fmt.Errorf("invalid cards")
 		}
 	} else if hasStats {

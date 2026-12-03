@@ -1,46 +1,48 @@
-package main
+package game
 
 import (
 	"encoding/json"
 	"os"
-	"reflect"
 	"testing"
 )
 
 func exampleConfig(t *testing.T) *ConfigFile {
 	t.Helper()
-	data, err := os.ReadFile("testdata/config.example.json")
+	data, err := os.ReadFile("../../testdata/config.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cf, err := parseConfigFile(data)
+	cf, err := ParseConfigFile(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cf
 }
 
-func TestParseConfigAllowsUnlinkedPlayers(t *testing.T) {
+func exampleGame(t *testing.T) *Game {
+	t.Helper()
+	return &Game{Players: []*Player{{Nickname: "Иван", Stats: map[string]string{}}, {Nickname: "Мария", Stats: map[string]string{}}, {Nickname: "Олег", Stats: map[string]string{}}, {Nickname: "Анна", Stats: map[string]string{}}}, Pools: exampleConfig(t).Pools}
+}
+
+func TestParseConfigNeedsOnlyPools(t *testing.T) {
 	cf := exampleConfig(t)
-	cf.Players = []*Player{
-		{Nickname: " Alice ", DiscordID: "", Stats: map[string]string{StatHealth: "Custom health"}},
-		{Nickname: "Bob", DiscordID: " \t"},
-	}
 	data, err := json.Marshal(cf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := parseConfigFile(data)
+	parsed, err := ParseConfigFile(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range parsed.Players {
-		if p.DiscordID != "" {
-			t.Fatalf("unlinked player has ID %q", p.DiscordID)
-		}
+	if len(parsed.Pools) != 8 {
+		t.Fatal("pools-only config not accepted")
 	}
-	if !reflect.DeepEqual(parsed.Players[0].Stats, cf.Players[0].Stats) {
-		t.Fatal("import changed existing stats")
+	g := &Game{}
+	if err := g.Upload(parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Players) != 0 || g.Dealt {
+		t.Fatal("upload created predefined players")
 	}
 }
 
@@ -53,7 +55,7 @@ func TestParseConfigRequiresEveryPool(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := parseConfigFile(data); err == nil {
+			if _, err := ParseConfigFile(data); err == nil {
 				t.Fatalf("accepted config without %s", key)
 			}
 		})
@@ -62,28 +64,19 @@ func TestParseConfigRequiresEveryPool(t *testing.T) {
 
 func TestParseConfigNormalizesInput(t *testing.T) {
 	cf := exampleConfig(t)
-	cf.Players[0].Nickname = "  Иван  "
-	cf.Players[0].DiscordID = " 123 "
 	cf.Pools["health"] = []string{" Здоров ", "Здоров", "Астма"}
 	data, err := json.Marshal(cf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := parseConfigFile(data)
+	parsed, err := ParseConfigFile(data)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if parsed.Players[0].Nickname != "Иван" || parsed.Players[0].DiscordID != "123" {
-		t.Fatalf("player was not trimmed: %+v", parsed.Players[0])
 	}
 	if len(parsed.Pools) != 8 || len(parsed.Pools["health"]) != 2 || parsed.Pools["health"][0] != "Здоров" {
 		t.Fatalf("unexpected normalized pools: %v", parsed.Pools)
 	}
-	for _, p := range parsed.Players {
-		if p.Stats == nil {
-			t.Fatal("stats map was not initialized")
-		}
-	}
+
 }
 
 func TestParseConfigRejectsInvalidInput(t *testing.T) {
@@ -91,11 +84,6 @@ func TestParseConfigRejectsInvalidInput(t *testing.T) {
 		name   string
 		change func(*ConfigFile)
 	}{
-		{"no players", func(c *ConfigFile) { c.Players = nil }},
-		{"null player", func(c *ConfigFile) { c.Players[0] = nil }},
-		{"empty nickname", func(c *ConfigFile) { c.Players[0].Nickname = " \t" }},
-		{"duplicate nickname", func(c *ConfigFile) { c.Players[1].Nickname = " иВАН " }},
-		{"duplicate ID", func(c *ConfigFile) { c.Players[0].DiscordID = "123"; c.Players[1].DiscordID = " 123 " }},
 		{"no pools", func(c *ConfigFile) { c.Pools = nil }},
 		{"missing pool", func(c *ConfigFile) { delete(c.Pools, "age") }},
 		{"empty pool", func(c *ConfigFile) { c.Pools["hobby"] = []string{} }},
@@ -115,13 +103,13 @@ func TestParseConfigRejectsInvalidInput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := parseConfigFile(data); err == nil {
+			if _, err := ParseConfigFile(data); err == nil {
 				t.Fatal("expected validation error")
 			}
 		})
 	}
 	for _, data := range []string{"null", "{", "{}"} {
-		if _, err := parseConfigFile([]byte(data)); err == nil {
+		if _, err := ParseConfigFile([]byte(data)); err == nil {
 			t.Fatalf("accepted invalid config %q", data)
 		}
 	}

@@ -1,4 +1,4 @@
-package main
+package discordbot
 
 import (
 	"bytes"
@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	gamemodel "bunker_bot_discord/internal/game"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -33,7 +35,7 @@ func commandInteraction(name string) *discordgo.InteractionCreate {
 	return &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 		ID: "interaction", AppID: "application", Token: "test-token", GuildID: "guild",
 		Type:   discordgo.InteractionApplicationCommand,
-		Member: &discordgo.Member{User: &discordgo.User{ID: "user", Username: "Alice"}, Permissions: discordgo.PermissionAdministrator},
+		Member: &discordgo.Member{User: &discordgo.User{ID: "user", Username: "Иван"}, Permissions: discordgo.PermissionAdministrator},
 		Data:   discordgo.ApplicationCommandInteractionData{Name: name},
 	}}
 }
@@ -53,18 +55,18 @@ func setAttachment(i *discordgo.InteractionCreate, url string) {
 	i.Data = data
 }
 
-func newHandlerTest(t *testing.T) (*Bot, *discordgo.Session, *[]recordedResponse) {
+func newHandlerTest(t *testing.T) (*testBot, *discordgo.Session, *[]recordedResponse) {
 	t.Helper()
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	cf := exampleConfig(t)
-	cf.Players[0].DiscordID = "user"
-	if err := dealAll(cf.Players, cf.Pools, testRNG(1)); err != nil {
+	players := []*gamemodel.Player{{Nickname: "Иван", DiscordID: "user"}, {Nickname: "Мария"}, {Nickname: "Олег"}, {Nickname: "Анна"}}
+	if err := gamemodel.DealAll(players, cf.Pools, testRNG(1)); err != nil {
 		t.Fatal(err)
 	}
-	store.games["guild"] = &Game{Players: cf.Players, Pools: cf.Pools, Dealt: true}
+	store.games["guild"] = &gamemodel.Game{Players: players, Pools: cf.Pools, Dealt: true}
 	calls := new([]recordedResponse)
 	session, err := discordgo.New("Bot test")
 	if err != nil {
@@ -81,7 +83,7 @@ func newHandlerTest(t *testing.T) (*Bot, *discordgo.Session, *[]recordedResponse
 		}
 		return fakeHTTPResponse(http.StatusOK, "{}"), nil
 	})}
-	return &Bot{store: store}, session, calls
+	return &testBot{Bot: &Bot{}, store: store}, session, calls
 }
 
 func assertInteractionResponses(t *testing.T, calls []recordedResponse, deferred bool, content string) {
@@ -125,9 +127,9 @@ func TestCommandResponses(t *testing.T) {
 		name, content string
 		deferred      bool
 	}{
-		{"whoami", "Alice", false}, {"players", "Players:", true},
+		{"whoami", "Иван", false}, {"players", "Players:", true},
 		{"mystats", "Твоя карточка", true}, {"preview", "Карточки игроков", true},
-		{"generate", "generated successfully", true}, {"regenerate", "generated successfully", true},
+		{"generate", "generated successfully", true}, {"regenerate", "regenerated and saved", true},
 		{"join", "joined the game", true}, {"unknown", "Unknown or unavailable", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,6 +139,7 @@ func TestCommandResponses(t *testing.T) {
 				bot.store.games["guild"].Dealt = false
 			}
 			if tc.name == "regenerate" {
+				mockDelivery(t, bot, session, "", nil)
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "all"})
 			}
 			if tc.name == "join" {
@@ -162,15 +165,13 @@ func TestGenerateResponsesOnErrors(t *testing.T) {
 					setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "all"})
 				}
 				if failure == "empty game" {
-					bot.store.games["guild"] = &Game{}
+					bot.store.games["guild"] = &gamemodel.Game{}
 				} else {
 					bot.store.dir = filepath.Join(t.TempDir(), "missing")
 				}
 				bot.onInteraction(session, i)
 				content := "Error:"
-				if command == "join" && failure == "empty game" {
-					content = "not a player"
-				}
+
 				assertInteractionResponses(t, *calls, true, content)
 			})
 		}
@@ -181,10 +182,10 @@ func TestMyStatsWithoutCard(t *testing.T) {
 	for _, linked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "not joined", true: "not generated"}[linked], func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
-			bot.store.games["guild"] = &Game{}
+			bot.store.games["guild"] = &gamemodel.Game{}
 			want := "not a player"
 			if linked {
-				bot.store.games["guild"].Players = []*Player{{Nickname: "Alice", DiscordID: "user"}}
+				bot.store.games["guild"].Players = []*gamemodel.Player{{Nickname: "Alice", DiscordID: "user"}}
 				want = "not set your stats"
 			}
 			bot.onInteraction(session, commandInteraction("mystats"))
@@ -208,7 +209,7 @@ func TestCommandsRequireGuild(t *testing.T) {
 	i := commandInteraction("whoami")
 	i.GuildID, i.User, i.Member = "", i.Member.User, nil
 	bot.onInteraction(session, i)
-	assertInteractionResponses(t, *calls, false, "Alice")
+	assertInteractionResponses(t, *calls, false, "Иван")
 }
 
 func TestAdminCommandsDenyNonAdmin(t *testing.T) {
@@ -247,13 +248,6 @@ func TestInvalidOptions(t *testing.T) {
 			i.ApplicationCommandData().Options[0].Value = 42
 		}},
 		{"empty attachment URL", "upload", func(i *discordgo.InteractionCreate) { setAttachment(i, "") }},
-		{"missing nickname", "join", func(i *discordgo.InteractionCreate) {}},
-		{"blank nickname", "join", func(i *discordgo.InteractionCreate) {
-			setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "nickname", Type: discordgo.ApplicationCommandOptionString, Value: " "})
-		}},
-		{"wrong nickname value", "join", func(i *discordgo.InteractionCreate) {
-			setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "nickname", Type: discordgo.ApplicationCommandOptionString, Value: 42})
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
@@ -270,7 +264,7 @@ func TestInvalidOptions(t *testing.T) {
 }
 
 func TestUploadResponses(t *testing.T) {
-	config, err := os.ReadFile("testdata/config.example.json")
+	config, err := os.ReadFile("../../testdata/config.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}

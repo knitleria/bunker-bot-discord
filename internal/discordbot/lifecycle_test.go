@@ -1,4 +1,4 @@
-package main
+package discordbot
 
 import (
 	"bytes"
@@ -11,12 +11,16 @@ import (
 	"strings"
 	"testing"
 
+	"bunker_bot_discord/internal/app"
+	"bunker_bot_discord/internal/config"
+	gamemodel "bunker_bot_discord/internal/game"
+
 	"github.com/bwmarrin/discordgo"
 )
 
 type sentCard struct{ channel, content string }
 
-func mockDelivery(t *testing.T, bot *Bot, session *discordgo.Session, failed string, hook func()) *[]sentCard {
+func mockDelivery(t *testing.T, bot *testBot, session *discordgo.Session, failed string, hook func()) *[]sentCard {
 	t.Helper()
 	sent := new([]sentCard)
 	base := session.Client.Transport
@@ -50,7 +54,7 @@ func mockDelivery(t *testing.T, bot *Bot, session *discordgo.Session, failed str
 	return sent
 }
 
-func linkDeliveryPlayers(bot *Bot) {
+func linkDeliveryPlayers(bot *testBot) {
 	for i, id := range []string{"a", "b", "c", ""} {
 		bot.store.games["guild"].Players[i].DiscordID = id
 	}
@@ -97,7 +101,7 @@ func TestSendUsesDetachedSnapshot(t *testing.T) {
 			return
 		}
 		changed = true
-		if err := bot.store.Update("guild", func(g *Game) error { *g = Game{}; return nil }); err != nil {
+		if err := bot.store.Update("guild", func(g *gamemodel.Game) error { *g = gamemodel.Game{}; return nil }); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -145,18 +149,18 @@ func TestRerollSavesBeforeDeliveryAndKeepsPartialFailures(t *testing.T) {
 	game := bot.store.games["guild"]
 	game.Started = true
 	game.Pools["health"] = []string{"New health"}
-	oldProfession := game.Players[0].Stats[StatProfession]
-	var saved *Game
+	oldProfession := game.Players[0].Stats[gamemodel.StatProfession]
+	var saved *gamemodel.Game
 	sent := mockDelivery(t, bot, session, "b", func() {
 		data, err := os.ReadFile(filepath.Join(bot.store.dir, "guild.json"))
 		if err != nil {
 			t.Fatal("delivery before save:", err)
 		}
-		saved = &Game{}
+		saved = &gamemodel.Game{}
 		if err := json.Unmarshal(data, saved); err != nil {
 			t.Fatal(err)
 		}
-		if saved.Players[0].Stats[StatHealth] != "New health" {
+		if saved.Players[0].Stats[gamemodel.StatHealth] != "New health" {
 			t.Fatal("old cards persisted before delivery")
 		}
 	})
@@ -166,10 +170,10 @@ func TestRerollSavesBeforeDeliveryAndKeepsPartialFailures(t *testing.T) {
 		t.Fatal("sent cards differ from saved snapshot")
 	}
 	updated := bot.store.games["guild"]
-	if updated.Players[1].Stats[StatHealth] != "New health" {
+	if updated.Players[1].Stats[gamemodel.StatHealth] != "New health" {
 		t.Fatal("DM failure rolled back reroll")
 	}
-	if updated.Players[0].Stats[StatProfession] != oldProfession {
+	if updated.Players[0].Stats[gamemodel.StatProfession] != oldProfession {
 		t.Fatal("reroll changed unrelated stat")
 	}
 }
@@ -177,20 +181,22 @@ func TestRerollSavesBeforeDeliveryAndKeepsPartialFailures(t *testing.T) {
 func TestInvalidLifecycleCommandsDoNotDeliverOrChangeGame(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string
-		setup         func(*Game)
+		setup         func(*gamemodel.Game)
 		target        string
 		immediate     bool
 	}{
-		{"send before deal", "send", func(g *Game) { g.Dealt = false }, "", false},
-		{"send empty game", "send", func(g *Game) { g.Players = nil }, "", false},
-		{"start before deal", "start", func(g *Game) { g.Dealt = false }, "", false},
-		{"start empty game", "start", func(g *Game) { g.Players = nil }, "", false},
-		{"start incomplete", "start", func(g *Game) { delete(g.Players[0].Stats, StatHealth) }, "", false},
-		{"start equal facts", "start", func(g *Game) { g.Players[0].Stats[StatFact1] = g.Players[0].Stats[StatFact2] }, "", false},
-		{"reroll before start", "reroll", func(g *Game) {}, "health", false},
-		{"reroll invalid group", "reroll", func(g *Game) { g.Started = true }, "gender", true},
-		{"reroll all rejected", "reroll", func(g *Game) { g.Started = true }, "all", true},
-		{"reroll missing pool", "reroll", func(g *Game) { g.Started = true; delete(g.Pools, "health") }, "health", false},
+		{"send before deal", "send", func(g *gamemodel.Game) { g.Dealt = false }, "", false},
+		{"send empty game", "send", func(g *gamemodel.Game) { g.Players = nil }, "", false},
+		{"start before deal", "start", func(g *gamemodel.Game) { g.Dealt = false }, "", false},
+		{"start empty game", "start", func(g *gamemodel.Game) { g.Players = nil }, "", false},
+		{"start incomplete", "start", func(g *gamemodel.Game) { delete(g.Players[0].Stats, gamemodel.StatHealth) }, "", false},
+		{"start equal facts", "start", func(g *gamemodel.Game) {
+			g.Players[0].Stats[gamemodel.StatFact1] = g.Players[0].Stats[gamemodel.StatFact2]
+		}, "", false},
+		{"reroll before start", "reroll", func(g *gamemodel.Game) {}, "health", false},
+		{"reroll invalid group", "reroll", func(g *gamemodel.Game) { g.Started = true }, "gender", true},
+		{"reroll all rejected", "reroll", func(g *gamemodel.Game) { g.Started = true }, "all", true},
+		{"reroll missing pool", "reroll", func(g *gamemodel.Game) { g.Started = true; delete(g.Pools, "health") }, "health", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
@@ -211,7 +217,7 @@ func TestInvalidLifecycleCommandsDoNotDeliverOrChangeGame(t *testing.T) {
 }
 
 func TestLifecycleSaveFailuresDoNotDeliverOrChangeState(t *testing.T) {
-	for _, command := range []string{"start", "reroll", "reset"} {
+	for _, command := range []string{"start", "reroll", "regenerate", "reset"} {
 		t.Run(command, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
 			linkDeliveryPlayers(bot)
@@ -226,6 +232,9 @@ func TestLifecycleSaveFailuresDoNotDeliverOrChangeState(t *testing.T) {
 			i := commandInteraction(command)
 			if command == "reroll" {
 				i = rerollInteraction("health")
+			}
+			if command == "regenerate" {
+				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "health"})
 			}
 			if command == "reset" {
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "confirm", Type: discordgo.ApplicationCommandOptionBoolean, Value: true})
@@ -323,7 +332,7 @@ func TestBulkRegistrationAndReadyRetry(t *testing.T) {
 	old := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(old) })
-	bot := &Bot{Config: Config{GuildID: "guild"}}
+	bot := &Bot{Config: config.Config{GuildID: "guild"}}
 	ready := &discordgo.Ready{User: &discordgo.User{ID: "application", Username: "bot"}}
 	bot.onReady(session, ready)
 	if !strings.Contains(output.String(), "will retry") {
@@ -338,7 +347,7 @@ func TestBulkRegistrationAndReadyRetry(t *testing.T) {
 func TestSendCardSplitsLongDM(t *testing.T) {
 	bot, session, _ := newHandlerTest(t)
 	p := bot.store.games["guild"].Players[0]
-	p.Stats[StatHealth] = strings.Repeat("я🐱", 2200)
+	p.Stats[gamemodel.StatHealth] = strings.Repeat("я🐱", 2200)
 	sent := mockDelivery(t, bot, session, "", nil)
 	if err := sendCard(session, p); err != nil {
 		t.Fatal(err)
@@ -370,9 +379,12 @@ func TestDMChannelFailureContinuesDelivery(t *testing.T) {
 		}
 		return base.RoundTrip(req)
 	})
-	report := notifyPlayers(session, playerSnapshot(bot.store.games["guild"].Players))
-	if report.delivered != 2 || len(report.failed) != 1 || len(report.unlinked) != 1 || len(*sent) != 2 {
-		t.Fatalf("unexpected delivery report: %s", report.String())
+	report, err := app.New(bot.store, NewSender(session)).Send("guild")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Delivered != 2 || len(report.Failed) != 1 || len(report.Unlinked) != 1 || len(*sent) != 2 {
+		t.Fatalf("unexpected delivery report: %s", formatDeliveryReport(report))
 	}
 }
 

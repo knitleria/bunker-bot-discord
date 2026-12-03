@@ -1,7 +1,7 @@
-package main
+package config
 
 import (
-	"log"
+	"fmt"
 	"os"
 	"strings"
 
@@ -15,11 +15,11 @@ type Config struct {
 	DataDir      string
 }
 
-func loadConfig() Config {
+func Load() (Config, error) {
 	_ = godotenv.Load()
 	token := os.Getenv("BOT_TOKEN")
 	if token == "" {
-		log.Fatal("BOT_TOKEN is not set")
+		return Config{}, fmt.Errorf("BOT_TOKEN is not set")
 	}
 	admins := map[string]bool{}
 	for _, id := range strings.Split(os.Getenv("ADMIN_USER_IDS"), ",") {
@@ -35,7 +35,7 @@ func loadConfig() Config {
 
 	guildID := os.Getenv("GUILD_ID")
 	if guildID == "" {
-		log.Fatal("GUILD_ID is not set")
+		return Config{}, fmt.Errorf("GUILD_ID is not set")
 	}
 
 	return Config{
@@ -43,5 +43,5 @@ func loadConfig() Config {
 		GuildID:      guildID,
 		AdminUserIds: admins,
 		DataDir:      dataDir,
-	}
+	}, nil
 }

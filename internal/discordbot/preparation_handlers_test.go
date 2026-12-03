@@ -1,10 +1,13 @@
-package main
+package discordbot
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	gamemodel "bunker_bot_discord/internal/game"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -22,10 +25,10 @@ func TestSetStatCommand(t *testing.T) {
 		name, stat, value, content string
 		started                    bool
 	}{
-		{"success", StatProfession, " Пилот ", "updated successfully", false},
+		{"success", gamemodel.StatProfession, " Пилот ", "updated successfully", false},
 		{"unknown field", "unknown", "value", "unknown stat", false},
-		{"empty value", StatHealth, " ", "nonempty value", false},
-		{"started", StatHealth, "Healthy", "already started", true},
+		{"empty value", gamemodel.StatHealth, " ", "nonempty value", false},
+		{"started", gamemodel.StatHealth, "Healthy", "already started", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
@@ -36,14 +39,14 @@ func TestSetStatCommand(t *testing.T) {
 			bot.onInteraction(session, i)
 			assertInteractionResponses(t, *calls, tc.name != "empty value", tc.content)
 			if tc.name == "success" {
-				if bot.store.games["guild"].Players[0].Stats[StatProfession] != "Пилот" {
+				if bot.store.games["guild"].Players[0].Stats[gamemodel.StatProfession] != "Пилот" {
 					t.Fatal("stat was not saved")
 				}
 				restored, err := NewStore(bot.store.dir)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if restored.games["guild"].Players[0].Stats[StatProfession] != "Пилот" {
+				if restored.games["guild"].Players[0].Stats[gamemodel.StatProfession] != "Пилот" {
 					t.Fatal("edit was not persisted")
 				}
 			} else if gameJSON(t, bot.store.games["guild"]) != before {
@@ -57,13 +60,14 @@ func TestRegenerateCommandTargets(t *testing.T) {
 	for _, target := range []string{"biology", "health", "profession", "hobby", "baggage", "facts", "all", "unknown", ""} {
 		t.Run(target, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
+			sent := mockDelivery(t, bot, session, "", nil)
 			before := gameJSON(t, bot.store.games["guild"])
 			i := commandInteraction("regenerate")
 			if target != "" {
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: target})
 			}
 			bot.onInteraction(session, i)
-			want := "generated successfully"
+			want := "regenerated and saved"
 			if target == "unknown" {
 				want = "unknown reroll group"
 			} else if target == "" {
@@ -73,7 +77,60 @@ func TestRegenerateCommandTargets(t *testing.T) {
 			if (target == "unknown" || target == "") && gameJSON(t, bot.store.games["guild"]) != before {
 				t.Fatal("invalid target changed game")
 			}
+			if target == "unknown" || target == "" {
+				if len(*sent) != 0 {
+					t.Fatal("invalid target delivered cards")
+				}
+				return
+			}
+			if len(*sent) != 1 || (*sent)[0].content != formatStats(bot.store.games["guild"].Players[0]) {
+				t.Fatal("regenerate did not deliver the updated card")
+			}
+			report := (*calls)[1].body["content"].(string)
+			if !strings.Contains(report, "Delivered: 1\nNot linked: 3\nNot delivered: 0") {
+				t.Fatalf("missing delivery report: %s", report)
+			}
 		})
+	}
+}
+
+func TestRegenerateSavesBeforeDeliveryAndContinuesAfterClosedDM(t *testing.T) {
+	bot, session, calls := newHandlerTest(t)
+	linkDeliveryPlayers(bot)
+	before := gamemodel.Clone(bot.store.games["guild"])
+	bot.store.games["guild"].Pools["health"] = []string{"New health"}
+	sent := mockDelivery(t, bot, session, "b", func() {
+		restored, err := NewStore(bot.store.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restored.games["guild"] == nil || restored.games["guild"].Players[0].Stats[gamemodel.StatHealth] != "New health" {
+			t.Fatal("delivery started before updated cards were saved")
+		}
+	})
+	i := commandInteraction("regenerate")
+	setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "health"})
+	bot.onInteraction(session, i)
+	assertInteractionResponses(t, *calls, true, "Delivered: 2\nNot linked: 1\nNot delivered: 1")
+	updated := bot.store.games["guild"]
+	if len(*sent) != 2 || (*sent)[0].channel != "dm-a" || (*sent)[1].channel != "dm-c" {
+		t.Fatal("closed DMs interrupted delivery to remaining players")
+	}
+	if (*sent)[0].content != formatStats(updated.Players[0]) || (*sent)[1].content != formatStats(updated.Players[2]) {
+		t.Fatal("delivered cards differ from saved cards")
+	}
+	for index, player := range updated.Players {
+		if player.Stats[gamemodel.StatHealth] != "New health" {
+			t.Fatal("delivery failure rolled back updated health")
+		}
+		for _, key := range gamemodel.AllStatKeys {
+			if key != gamemodel.StatHealth && player.Stats[key] != before.Players[index].Stats[key] {
+				t.Fatalf("regenerate health changed %s", key)
+			}
+		}
+	}
+	if !strings.Contains((*calls)[1].body["content"].(string), "Мария: direct messages are closed") {
+		t.Fatal("delivery failure missing from host report")
 	}
 }
 
@@ -125,7 +182,7 @@ func TestLongResponsesRemainPrivate(t *testing.T) {
 				}
 				want = sb.String()
 			} else {
-				game.Players[0].Stats[StatProfession] = huge
+				game.Players[0].Stats[gamemodel.StatProfession] = huge
 				want = formatBoard(game.Players)
 				if command == "mystats" {
 					want = formatStats(game.Players[0])
@@ -197,4 +254,65 @@ func TestRegenerateCommandRegistration(t *testing.T) {
 		}
 	}
 	t.Fatal("regenerate not registered")
+}
+
+func TestJoinWithoutOptionsRegistersAndReturnsPrivateCard(t *testing.T) {
+	bot, session, calls := newHandlerTest(t)
+	bot.store.games["guild"] = &gamemodel.Game{Pools: exampleConfig(t).Pools}
+	i := commandInteraction("join")
+	i.Member.Permissions = 0
+	i.Member.User.Username = "new_user"
+	bot.onInteraction(session, i)
+	assertInteractionResponses(t, *calls, true, "Твоя карточка")
+	saved := bot.store.games["guild"]
+	if len(saved.Players) != 1 || saved.Players[0].Nickname != "new_user" || saved.Players[0].DiscordID != "user" {
+		t.Fatal("join did not register Discord account")
+	}
+	if err := saved.ValidateCards(); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewStore(bot.store.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gameJSON(t, restored.games["guild"]) != gameJSON(t, saved) {
+		t.Fatal("joined card was not persisted")
+	}
+	*calls = nil
+	bot.onInteraction(session, i)
+	assertInteractionResponses(t, *calls, true, "Твоя карточка")
+	if len(bot.store.games["guild"].Players) != 1 || gameJSON(t, bot.store.games["guild"]) != gameJSON(t, saved) {
+		t.Fatal("repeat join changed card")
+	}
+}
+
+func TestJoinCommandRejectsThirteenthPlayer(t *testing.T) {
+	bot, session, calls := newHandlerTest(t)
+	lobby := &gamemodel.Game{Pools: exampleConfig(t).Pools}
+	for n := 0; n < gamemodel.MaxPlayers; n++ {
+		if _, err := lobby.Join(fmt.Sprint(n), fmt.Sprint(n), testRNG(int64(n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bot.store.games["guild"] = lobby
+	before := gameJSON(t, lobby)
+	i := commandInteraction("join")
+	i.Member.User.Username = "extra_user"
+	bot.onInteraction(session, i)
+	assertInteractionResponses(t, *calls, true, "maximum number of players")
+	if gameJSON(t, bot.store.games["guild"]) != before {
+		t.Fatal("over-limit join changed roster")
+	}
+}
+
+func TestJoinRegistrationHasNoRequiredNickname(t *testing.T) {
+	for _, command := range commands {
+		if command.Name == "join" {
+			if len(command.Options) != 0 {
+				t.Fatal("join should need no options")
+			}
+			return
+		}
+	}
+	t.Fatal("join command missing")
 }

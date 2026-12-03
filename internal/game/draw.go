@@ -1,4 +1,4 @@
-package main
+package game
 
 import (
 	"fmt"
@@ -36,18 +36,18 @@ func uniqueDraw(pool []string, n int, rng *rand.Rand) ([]string, error) {
 	return out, nil
 }
 
-func dealAll(players []*Player, pools map[string][]string, rng *rand.Rand) error {
-	return rerollGroup(players, "all", pools, rng)
+func DealAll(players []*Player, pools map[string][]string, rng *rand.Rand) error {
+	return RerollGroup(players, "all", pools, rng)
 }
 
-func rerollGroup(players []*Player, group string, pools map[string][]string, rng *rand.Rand) error {
+func RerollGroup(players []*Player, group string, pools map[string][]string, rng *rand.Rand) error {
 	keys, ok := RerollGroups[group]
 	if group == "all" {
 		keys = AllStatKeys
 	} else if !ok {
 		return fmt.Errorf("unknown reroll group: %q", group)
 	}
-	if err := validatePlayers(players); err != nil {
+	if err := ValidatePlayers(players); err != nil {
 		return err
 	}
 	if rng == nil {
@@ -63,13 +63,13 @@ func rerollGroup(players []*Player, group string, pools map[string][]string, rng
 			seen[pool] = true
 		}
 	}
-	normalized, err := normalizePools(pools, poolKeys)
+	normalized, err := NormalizePools(pools, poolKeys)
 	if err != nil {
 		return err
 	}
 
-	// Prepare every draw before touching players, so invalid input cannot
-	// leave partially updated cards, even with the current Store.Update.
+	// Prepare all draws before touching players so validation failures
+	// leave cards unchanged.
 	draws := make(map[string][]string, len(normalized))
 	for _, pool := range poolKeys {
 		n := len(players)
@@ -98,7 +98,7 @@ func rerollGroup(players []*Player, group string, pools map[string][]string, rng
 	return nil
 }
 
-func findPlayer(g *Game, nickname string) *Player {
+func FindPlayer(g *Game, nickname string) *Player {
 	for _, p := range g.Players {
 		if strings.EqualFold(p.Nickname, nickname) {
 			return p

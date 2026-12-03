@@ -1,14 +1,14 @@
-package main
+package discordbot
 
 import (
 	"fmt"
 	"log"
-	"math/rand"
 	"strings"
-	"time"
+	"unicode/utf16"
+
+	"bunker_bot_discord/internal/game"
 
 	"github.com/bwmarrin/discordgo"
-	"unicode/utf16"
 )
 
 // Response state belongs to one interaction, never to the shared Bot.
@@ -207,14 +207,12 @@ func (b *Bot) onUpload(r *interactionResponder) {
 		r.editResponse("Error downloading attachment: " + err.Error())
 		return
 	}
-	cf, err := parseConfigFile(data)
+	cf, err := game.ParseConfigFile(data)
 	if err != nil {
 		r.editResponse("Error parsing config: " + err.Error())
 		return
 	}
-	if err := b.store.Update(i.GuildID, func(g *Game) error {
-		return g.upload(cf)
-	}); err != nil {
+	if err := b.service.Upload(i.GuildID, cf); err != nil {
 		r.editResponse("Error updating store: " + err.Error())
 		return
 	}
@@ -228,24 +226,21 @@ func (b *Bot) onPlayers(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	var text string
-	if err := b.store.Read(r.interaction.GuildID, func(g *Game) error {
-		var sb strings.Builder
-		fmt.Fprintln(&sb, "Players:")
-		for _, player := range g.Players {
-			status := "not linked"
-			if player.DiscordID != "" {
-				status = "linked"
-			}
-			fmt.Fprintf(&sb, "%s: %s\n", player.Nickname, status)
-		}
-		text = sb.String()
-		return nil
-	}); err != nil {
+	g, err := b.service.Snapshot(r.interaction.GuildID)
+	if err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
-	r.editResponse(text)
+	var sb strings.Builder
+	fmt.Fprintln(&sb, "Players:")
+	for _, player := range g.Players {
+		status := "not linked"
+		if player.DiscordID != "" {
+			status = "linked"
+		}
+		fmt.Fprintf(&sb, "%s: %s\n", player.Nickname, status)
+	}
+	r.editResponse(sb.String())
 }
 
 func (b *Bot) onMyStats(r *interactionResponder) {
@@ -257,39 +252,16 @@ func (b *Bot) onMyStats(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	msg := "You are not a player in this game"
-	if err := b.store.Read(r.interaction.GuildID, func(g *Game) error {
-		for _, player := range g.Players {
-			if player.DiscordID == u.ID {
-				if !g.Dealt {
-					msg = "You have not set your stats yet"
-				} else {
-					msg = formatStats(player)
-				}
-				return nil
-			}
-		}
-		return nil
-	}); err != nil {
-		r.editResponse("Error: " + err.Error())
+	p, err := b.service.MyStats(r.interaction.GuildID, u.ID)
+	if err != nil {
+		r.editResponse(err.Error())
 		return
 	}
-	r.editResponse(msg)
+	r.editResponse(formatStats(p))
 }
 
 func (b *Bot) onJoin(r *interactionResponder) {
 	i := r.interaction
-	option := options(i)["nickname"]
-	if option == nil || option.Type != discordgo.ApplicationCommandOptionString {
-		r.respond("Please provide a nickname.")
-		return
-	}
-	nick, ok := option.Value.(string)
-	nick = strings.TrimSpace(nick)
-	if !ok || nick == "" {
-		r.respond("Please provide a nonempty nickname.")
-		return
-	}
 	u := interactionUser(i)
 	if u == nil {
 		r.respond("Unable to identify your Discord user.")
@@ -298,44 +270,46 @@ func (b *Bot) onJoin(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	if err := b.store.Update(i.GuildID, func(g *Game) error { return g.join(nick, u.ID) }); err != nil {
+	p, err := b.service.Join(i.GuildID, u.Username, u.ID)
+	if err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
-	r.editResponse("You have joined the game as " + nick)
+	r.editResponse("You have joined the game as " + p.Nickname + "\n\n" + formatStats(p))
 }
 
 func (b *Bot) onGenerate(r *interactionResponder) {
-	b.generateCards(r, false)
-}
-
-func (b *Bot) onRegenerate(r *interactionResponder) {
-	b.generateCards(r, true)
-}
-
-func (b *Bot) generateCards(r *interactionResponder, regenerate bool) {
 	if !b.requireAdmin(r) {
 		return
 	}
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	target := "all"
-	if regenerate {
-		var ok bool
-		target, ok = stringOption(r.interaction, "target")
-		if !ok {
-			r.editResponse("Please provide a target group.")
-			return
-		}
-	}
-	if err := b.store.Update(r.interaction.GuildID, func(g *Game) error {
-		return g.generate(regenerate, target, rand.New(rand.NewSource(time.Now().UnixNano())))
-	}); err != nil {
+	if err := b.service.Generate(r.interaction.GuildID); err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
 	r.editResponse("Character cards generated successfully. Use /preview to preview the cards.")
+}
+
+func (b *Bot) onRegenerate(r *interactionResponder) {
+	if !b.requireAdmin(r) {
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	target, ok := stringOption(r.interaction, "target")
+	if !ok {
+		r.editResponse("Please provide a target group.")
+		return
+	}
+	report, err := b.service.Regenerate(r.interaction.GuildID, target)
+	if err != nil {
+		r.editResponse("Error: " + err.Error())
+		return
+	}
+	r.editResponse("Character cards regenerated and saved.\n" + formatDeliveryReport(report))
 }
 
 func (b *Bot) onPreview(r *interactionResponder) {
@@ -345,19 +319,16 @@ func (b *Bot) onPreview(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	var text string
-	if err := b.store.Read(r.interaction.GuildID, func(g *Game) error {
-		if !g.Dealt {
-			text = "Cards have not been generated. Use /generate first."
-		} else {
-			text = formatBoard(g.Players)
-		}
-		return nil
-	}); err != nil {
+	g, err := b.service.Snapshot(r.interaction.GuildID)
+	if err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
-	r.editResponse(text)
+	if !g.Dealt {
+		r.editResponse("Cards have not been generated. Use /generate first.")
+		return
+	}
+	r.editResponse(formatBoard(g.Players))
 }
 
 func stringOption(i *discordgo.InteractionCreate, name string) (string, bool) {
@@ -384,7 +355,7 @@ func (b *Bot) onSetStat(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	if err := b.store.Update(r.interaction.GuildID, func(g *Game) error { return g.setStat(nickname, stat, value) }); err != nil {
+	if err := b.service.SetStat(r.interaction.GuildID, nickname, stat, value); err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
