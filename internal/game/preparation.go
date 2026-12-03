@@ -28,7 +28,7 @@ func (g *Game) Generate(regenerate bool, target string, rng *rand.Rand) error {
 		return fmt.Errorf("game already started")
 	}
 	if regenerate && !g.Dealt {
-		return fmt.Errorf("cards have not been generated; use /generate first")
+		return fmt.Errorf("cards have not been generated; players must use /join first")
 	}
 	if !regenerate && g.Dealt {
 		return fmt.Errorf("cards already generated; use /regenerate")
@@ -45,7 +45,7 @@ func (g *Game) SetStat(nickname, stat, value string) error {
 		return fmt.Errorf("game already started")
 	}
 	if !g.Dealt {
-		return fmt.Errorf("cards have not been generated; use /generate first")
+		return fmt.Errorf("cards have not been generated; players must use /join first")
 	}
 	if _, ok := PoolForStat[stat]; !ok {
 		return fmt.Errorf("unknown stat: %q", stat)
@@ -75,8 +75,11 @@ func (g *Game) SetStat(nickname, stat, value string) error {
 }
 
 // Join creates one card without changing the cards already held by players.
-// Repeating Join for the same account returns the original card, even at capacity.
+// Before start, repeating Join returns the current card, even at capacity.
 func (g *Game) Join(nickname, userID string, rng *rand.Rand) (*Player, error) {
+	if g.Started {
+		return nil, fmt.Errorf("game already started; use /mystats to view your card")
+	}
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, fmt.Errorf("Discord user ID is required")
@@ -85,9 +88,6 @@ func (g *Game) Join(nickname, userID string, rng *rand.Rand) (*Player, error) {
 		if p != nil && p.DiscordID == userID {
 			return p.Clone(), nil
 		}
-	}
-	if g.Started {
-		return nil, fmt.Errorf("game already started; new players cannot join")
 	}
 	if len(g.Players) >= MaxPlayers {
 		return nil, fmt.Errorf("maximum number of players (%d) reached", MaxPlayers)

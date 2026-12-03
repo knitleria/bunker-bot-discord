@@ -129,8 +129,6 @@ func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate
 		b.onMyStats(r)
 	case "join":
 		b.onJoin(r)
-	case "generate":
-		b.onGenerate(r)
 	case "preview":
 		b.onPreview(r)
 	case "regenerate":
@@ -270,26 +268,12 @@ func (b *Bot) onJoin(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	p, err := b.service.Join(i.GuildID, u.Username, u.ID)
+	p, report, err := b.service.Join(i.GuildID, u.Username, u.ID)
 	if err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
-	r.editResponse("You have joined the game as " + p.Nickname + "\n\n" + formatStats(p))
-}
-
-func (b *Bot) onGenerate(r *interactionResponder) {
-	if !b.requireAdmin(r) {
-		return
-	}
-	if err := r.deferResponse(); err != nil {
-		return
-	}
-	if err := b.service.Generate(r.interaction.GuildID); err != nil {
-		r.editResponse("Error: " + err.Error())
-		return
-	}
-	r.editResponse("Character cards generated successfully. Use /preview to preview the cards.")
+	r.editResponse("You have joined the game as " + p.Nickname + "\n\n" + formatStats(p) + "\n" + formatDeliveryReport(report))
 }
 
 func (b *Bot) onRegenerate(r *interactionResponder) {
@@ -325,7 +309,7 @@ func (b *Bot) onPreview(r *interactionResponder) {
 		return
 	}
 	if !g.Dealt {
-		r.editResponse("Cards have not been generated. Use /generate first.")
+		r.editResponse("Cards have not been generated. Players must use /join first.")
 		return
 	}
 	r.editResponse(formatBoard(g.Players))
@@ -355,9 +339,10 @@ func (b *Bot) onSetStat(r *interactionResponder) {
 	if err := r.deferResponse(); err != nil {
 		return
 	}
-	if err := b.service.SetStat(r.interaction.GuildID, nickname, stat, value); err != nil {
+	report, err := b.service.SetStat(r.interaction.GuildID, nickname, stat, value)
+	if err != nil {
 		r.editResponse("Error: " + err.Error())
 		return
 	}
-	r.editResponse("Character card updated successfully. Use /preview to preview the cards.")
+	r.editResponse("Character card updated successfully.\n" + formatDeliveryReport(report))
 }

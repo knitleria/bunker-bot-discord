@@ -61,8 +61,12 @@ func TestJoinLimitAndIdempotency(t *testing.T) {
 		t.Fatal("repeat join consumed slot or rerolled card")
 	}
 	g.Started = true
-	if _, err := g.Join("renamed", original.DiscordID, nil); err != nil {
-		t.Fatal("own repeat join should remain valid after start")
+	before = gameJSON(t, g)
+	if _, err := g.Join("renamed", original.DiscordID, nil); err == nil || !strings.Contains(err.Error(), "already started") {
+		t.Fatalf("repeat join after start should be blocked: %v", err)
+	}
+	if gameJSON(t, g) != before {
+		t.Fatal("rejected repeat join changed game")
 	}
 }
 

@@ -32,6 +32,7 @@ func TestSetStatCommand(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
+			sent := mockDelivery(t, bot, session, "", nil)
 			bot.store.games["guild"].Started = tc.started
 			before := gameJSON(t, bot.store.games["guild"])
 			i := commandInteraction("setstat")
@@ -39,6 +40,9 @@ func TestSetStatCommand(t *testing.T) {
 			bot.onInteraction(session, i)
 			assertInteractionResponses(t, *calls, tc.name != "empty value", tc.content)
 			if tc.name == "success" {
+				if len(*sent) != 1 || (*sent)[0].channel != "dm-user" || (*sent)[0].content != formatStats(bot.store.games["guild"].Players[0]) {
+					t.Fatal("setstat did not send the updated card to its owner")
+				}
 				if bot.store.games["guild"].Players[0].Stats[gamemodel.StatProfession] != "Пилот" {
 					t.Fatal("stat was not saved")
 				}
@@ -49,8 +53,10 @@ func TestSetStatCommand(t *testing.T) {
 				if restored.games["guild"].Players[0].Stats[gamemodel.StatProfession] != "Пилот" {
 					t.Fatal("edit was not persisted")
 				}
-			} else if gameJSON(t, bot.store.games["guild"]) != before {
-				t.Fatal("failed command changed game")
+			} else {
+				if gameJSON(t, bot.store.games["guild"]) != before || len(*sent) != 0 {
+					t.Fatal("failed command changed game or delivered a card")
+				}
 			}
 		})
 	}
@@ -259,6 +265,15 @@ func TestRegenerateCommandRegistration(t *testing.T) {
 func TestJoinWithoutOptionsRegistersAndReturnsPrivateCard(t *testing.T) {
 	bot, session, calls := newHandlerTest(t)
 	bot.store.games["guild"] = &gamemodel.Game{Pools: exampleConfig(t).Pools}
+	sent := mockDelivery(t, bot, session, "", func() {
+		restored, err := NewStore(bot.store.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(restored.games["guild"].Players) != 1 {
+			t.Fatal("join delivered before saving the player")
+		}
+	})
 	i := commandInteraction("join")
 	i.Member.Permissions = 0
 	i.Member.User.Username = "new_user"
@@ -278,11 +293,18 @@ func TestJoinWithoutOptionsRegistersAndReturnsPrivateCard(t *testing.T) {
 	if gameJSON(t, restored.games["guild"]) != gameJSON(t, saved) {
 		t.Fatal("joined card was not persisted")
 	}
+	if len(*sent) != 1 || (*sent)[0].channel != "dm-user" || (*sent)[0].content != formatStats(saved.Players[0]) {
+		t.Fatal("join did not deliver the saved card to its owner")
+	}
+	firstResponse := (*calls)[1].body["content"]
 	*calls = nil
 	bot.onInteraction(session, i)
 	assertInteractionResponses(t, *calls, true, "Твоя карточка")
 	if len(bot.store.games["guild"].Players) != 1 || gameJSON(t, bot.store.games["guild"]) != gameJSON(t, saved) {
 		t.Fatal("repeat join changed card")
+	}
+	if len(*sent) != 2 || (*sent)[1] != (*sent)[0] || (*calls)[1].body["content"] != firstResponse {
+		t.Fatal("repeat join returned or delivered a different card")
 	}
 }
 
@@ -315,4 +337,68 @@ func TestJoinRegistrationHasNoRequiredNickname(t *testing.T) {
 		}
 	}
 	t.Fatal("join command missing")
+}
+
+func TestJoinAfterStartRejectsExistingAndNewPlayers(t *testing.T) {
+	for _, userID := range []string{"user", "new-user"} {
+		t.Run(userID, func(t *testing.T) {
+			bot, session, calls := newHandlerTest(t)
+			sent := mockDelivery(t, bot, session, "", nil)
+			bot.onInteraction(session, commandInteraction("start"))
+			assertInteractionResponses(t, *calls, true, "Game started")
+			before := gameJSON(t, bot.store.games["guild"])
+			*calls = nil
+			i := commandInteraction("join")
+			i.Member.User.ID = userID
+			i.Member.Permissions = 0
+			bot.onInteraction(session, i)
+			assertInteractionResponses(t, *calls, true, "already started; use /mystats")
+			if len(*sent) != 0 || gameJSON(t, bot.store.games["guild"]) != before {
+				t.Fatal("blocked join sent a card or changed the game")
+			}
+			*calls = nil
+			i = commandInteraction("mystats")
+			bot.onInteraction(session, i)
+			assertInteractionResponses(t, *calls, true, "Твоя карточка")
+		})
+	}
+}
+
+func TestSingleCardCommandsReportClosedDMs(t *testing.T) {
+	for _, command := range []string{"join", "setstat"} {
+		t.Run(command, func(t *testing.T) {
+			bot, session, calls := newHandlerTest(t)
+			sent := mockDelivery(t, bot, session, "user", nil)
+			i := commandInteraction(command)
+			if command == "setstat" {
+				setCommandOptions(i, statOptions("Иван", "profession", "Пилот")...)
+			}
+			bot.onInteraction(session, i)
+			assertInteractionResponses(t, *calls, true, "Not delivered: 1")
+			if len(*sent) != 0 || !strings.Contains((*calls)[1].body["content"].(string), "direct messages are closed") {
+				t.Fatal("DM failure was not reported")
+			}
+			if command == "join" && !strings.Contains((*calls)[1].body["content"].(string), formatStats(bot.store.games["guild"].Players[0])) {
+				t.Fatal("join lost the private card after DM failure")
+			}
+			*calls = nil
+			bot.onInteraction(session, commandInteraction("mystats"))
+			assertInteractionResponses(t, *calls, true, formatStats(bot.store.games["guild"].Players[0]))
+		})
+	}
+}
+
+func TestGenerateIsNotAvailableAsACommand(t *testing.T) {
+	for _, command := range commands {
+		if command.Name == "generate" {
+			t.Fatal("redundant generate command is still registered")
+		}
+	}
+	bot, session, calls := newHandlerTest(t)
+	before := gameJSON(t, bot.store.games["guild"])
+	bot.onInteraction(session, commandInteraction("generate"))
+	assertInteractionResponses(t, *calls, false, "Unknown or unavailable")
+	if gameJSON(t, bot.store.games["guild"]) != before {
+		t.Fatal("retired command changed game")
+	}
 }

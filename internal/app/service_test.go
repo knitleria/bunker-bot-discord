@@ -51,16 +51,16 @@ func testService(t *testing.T) (*Service, *memoryStore) {
 
 func TestServiceFullLifecycle(t *testing.T) {
 	svc, store := testService(t)
-	if _, err := svc.Join("guild", "Alice", "a"); err != nil {
+	if _, _, err := svc.Join("guild", "Alice", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Join("guild", "Bob", "b"); err != nil {
+	if _, _, err := svc.Join("guild", "Bob", "b"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Regenerate("guild", "all"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.SetStat("guild", "Alice", game.StatProfession, "Pilot"); err != nil {
+	if _, err := svc.SetStat("guild", "Alice", game.StatProfession, "Pilot"); err != nil {
 		t.Fatal(err)
 	}
 	player, err := svc.MyStats("guild", "a")
@@ -111,7 +111,7 @@ func TestServiceFullLifecycle(t *testing.T) {
 
 func TestRerollDoesNotSendOnCommitFailure(t *testing.T) {
 	svc, store := testService(t)
-	if _, err := svc.Join("guild", "Alice", "a"); err != nil {
+	if _, _, err := svc.Join("guild", "Alice", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.Regenerate("guild", "all"); err != nil {
@@ -135,7 +135,7 @@ func TestRerollDoesNotSendOnCommitFailure(t *testing.T) {
 func TestRerollSendsCommittedSnapshotAfterConcurrentReset(t *testing.T) {
 	svc, store := testService(t)
 	for _, binding := range []struct{ nick, id string }{{"Alice", "a"}, {"Bob", "b"}} {
-		if _, err := svc.Join("guild", binding.nick, binding.id); err != nil {
+		if _, _, err := svc.Join("guild", binding.nick, binding.id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -184,7 +184,8 @@ func TestServiceRejectsInvalidStatesWithoutSending(t *testing.T) {
 	if _, err := svc.MyStats("guild", "missing"); err == nil {
 		t.Fatal("returned someone else's card")
 	}
-	if _, err := svc.Join("guild", "Alice", "a"); err != nil {
+	svc.sender = senderFunc(func(*game.Player) error { return nil })
+	if _, _, err := svc.Join("guild", "Alice", "a"); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := svc.MyStats("guild", "a"); err != nil || len(p.Stats) != len(game.AllStatKeys) {
@@ -197,7 +198,7 @@ func TestJoinSaveFailureDoesNotReturnOrPublishCard(t *testing.T) {
 	before := game.Clone(store.games["guild"])
 	failure := errors.New("save failed")
 	store.fail = failure
-	p, err := svc.Join("guild", "Alice", "a")
+	p, _, err := svc.Join("guild", "Alice", "a")
 	if !errors.Is(err, failure) || p != nil {
 		t.Fatalf("returned card after failed save: %v %v", p, err)
 	}
@@ -209,7 +210,7 @@ func TestJoinSaveFailureDoesNotReturnOrPublishCard(t *testing.T) {
 func TestRegenerateSendsCommittedSnapshotAfterReset(t *testing.T) {
 	svc, store := testService(t)
 	for _, binding := range []struct{ nick, id string }{{"Alice", "a"}, {"Bob", "b"}} {
-		if _, err := svc.Join("guild", binding.nick, binding.id); err != nil {
+		if _, _, err := svc.Join("guild", binding.nick, binding.id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -252,7 +253,7 @@ func TestRegenerateFailuresDoNotDeliverOrChangeState(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, store := testService(t)
-			if _, err := svc.Join("guild", "Alice", "a"); err != nil {
+			if _, _, err := svc.Join("guild", "Alice", "a"); err != nil {
 				t.Fatal(err)
 			}
 			tc.setup(store)

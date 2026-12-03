@@ -18,13 +18,12 @@ var commands = []*discordgo.ApplicationCommand{
 		},
 	},
 	{Name: "players", Description: "Show the players on the server (admin only)"},
-	{Name: "join", Description: "Join the game and receive your character card"},
-	{Name: "generate", Description: "Generate character card for all the players (without sending, for admin only)"},
+	{Name: "join", Description: "Join before the game starts, view your card and receive it in DMs"},
 	{Name: "preview", Description: "Preview character card for all the players (without sending, for admin only)"},
 	{Name: "regenerate", Description: "Regenerate cards or a group and send updated cards to DMs (admin only)", Options: []*discordgo.ApplicationCommandOption{
 		{Name: "target", Description: "Group to regenerate", Type: discordgo.ApplicationCommandOptionString, Required: true, Choices: append([]*discordgo.ApplicationCommandOptionChoice{{Name: "Все", Value: "all"}}, targetChoices()...)},
 	}},
-	{Name: "setstat", Description: "Set player`s stats (admin only)",
+	{Name: "setstat", Description: "Update a player's stat and send their card to DMs (admin only)",
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Type:        discordgo.ApplicationCommandOptionString,

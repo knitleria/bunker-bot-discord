@@ -129,20 +129,18 @@ func TestCommandResponses(t *testing.T) {
 	}{
 		{"whoami", "Иван", false}, {"players", "Players:", true},
 		{"mystats", "Твоя карточка", true}, {"preview", "Карточки игроков", true},
-		{"generate", "generated successfully", true}, {"regenerate", "regenerated and saved", true},
+		{"regenerate", "regenerated and saved", true},
 		{"join", "joined the game", true}, {"unknown", "Unknown or unavailable", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
 			i := commandInteraction(tc.name)
-			if tc.name == "generate" {
-				bot.store.games["guild"].Dealt = false
-			}
 			if tc.name == "regenerate" {
 				mockDelivery(t, bot, session, "", nil)
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "all"})
 			}
 			if tc.name == "join" {
+				mockDelivery(t, bot, session, "", nil)
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "nickname", Type: discordgo.ApplicationCommandOptionString, Value: "Иван"})
 			}
 			bot.onInteraction(session, i)
@@ -151,16 +149,13 @@ func TestCommandResponses(t *testing.T) {
 	}
 }
 
-func TestGenerateResponsesOnErrors(t *testing.T) {
-	for _, command := range []string{"generate", "regenerate", "join"} {
+func TestPreparationResponsesOnErrors(t *testing.T) {
+	for _, command := range []string{"regenerate", "join"} {
 		for _, failure := range []string{"empty game", "save failure"} {
 			t.Run(command+"/"+failure, func(t *testing.T) {
 				bot, session, calls := newHandlerTest(t)
 				i := commandInteraction(command)
 				setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "nickname", Type: discordgo.ApplicationCommandOptionString, Value: "Иван"})
-				if command == "generate" {
-					bot.store.games["guild"].Dealt = false
-				}
 				if command == "regenerate" {
 					setCommandOptions(i, &discordgo.ApplicationCommandInteractionDataOption{Name: "target", Type: discordgo.ApplicationCommandOptionString, Value: "all"})
 				}
@@ -195,7 +190,7 @@ func TestMyStatsWithoutCard(t *testing.T) {
 }
 
 func TestCommandsRequireGuild(t *testing.T) {
-	for _, command := range []string{"upload", "players", "mystats", "join", "generate", "preview", "regenerate", "setstat", "send", "start", "reset", "reroll"} {
+	for _, command := range []string{"upload", "players", "mystats", "join", "preview", "regenerate", "setstat", "send", "start", "reset", "reroll"} {
 		t.Run(command, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
 			bot.store = nil // Any accidental store access will be caught by the response assertion.
@@ -213,7 +208,7 @@ func TestCommandsRequireGuild(t *testing.T) {
 }
 
 func TestAdminCommandsDenyNonAdmin(t *testing.T) {
-	for _, command := range []string{"upload", "players", "generate", "preview", "regenerate", "setstat"} {
+	for _, command := range []string{"upload", "players", "preview", "regenerate", "setstat"} {
 		t.Run(command, func(t *testing.T) {
 			bot, session, calls := newHandlerTest(t)
 			bot.store = nil
@@ -324,7 +319,7 @@ func TestRecoverRespondsBeforeAndAfterAcknowledgment(t *testing.T) {
 }
 
 func TestFailedDeferStopsWork(t *testing.T) {
-	for _, command := range []string{"upload", "players", "mystats", "join", "generate", "preview", "regenerate", "send", "start", "reroll", "reset"} {
+	for _, command := range []string{"upload", "players", "mystats", "join", "preview", "regenerate", "send", "start", "reroll", "reset"} {
 		t.Run(command, func(t *testing.T) {
 			bot, session, _ := newHandlerTest(t)
 			game := bot.store.games["guild"]

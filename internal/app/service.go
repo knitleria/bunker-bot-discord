@@ -4,6 +4,7 @@ package app
 import (
 	"fmt"
 	"math/rand"
+	"strings"
 	"time"
 
 	"bunker_bot_discord/internal/game"
@@ -35,11 +36,6 @@ func New(store Store, sender CardSender) *Service { return &Service{store: store
 func (s *Service) Upload(id string, cf *game.ConfigFile) error {
 	return s.store.Update(id, func(g *game.Game) error { return g.Upload(cf) })
 }
-func (s *Service) Generate(id string) error {
-	return s.store.Update(id, func(g *game.Game) error {
-		return g.Generate(false, "all", rand.New(rand.NewSource(time.Now().UnixNano())))
-	})
-}
 func (s *Service) Regenerate(id, target string) (DeliveryReport, error) {
 	var snapshot *game.Game
 	err := s.store.Update(id, func(g *game.Game) error {
@@ -54,7 +50,7 @@ func (s *Service) Regenerate(id, target string) (DeliveryReport, error) {
 	}
 	return s.deliver(snapshot.Players), nil
 }
-func (s *Service) Join(id, nickname, userID string) (*game.Player, error) {
+func (s *Service) Join(id, nickname, userID string) (*game.Player, DeliveryReport, error) {
 	var player *game.Player
 	err := s.store.Update(id, func(g *game.Game) error {
 		var err error
@@ -62,12 +58,23 @@ func (s *Service) Join(id, nickname, userID string) (*game.Player, error) {
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, DeliveryReport{}, err
 	}
-	return player, nil
+	return player, s.deliver([]*game.Player{player.Clone()}), nil
 }
-func (s *Service) SetStat(id, nickname, stat, value string) error {
-	return s.store.Update(id, func(g *game.Game) error { return g.SetStat(nickname, stat, value) })
+func (s *Service) SetStat(id, nickname, stat, value string) (DeliveryReport, error) {
+	var player *game.Player
+	err := s.store.Update(id, func(g *game.Game) error {
+		if err := g.SetStat(nickname, stat, value); err != nil {
+			return err
+		}
+		player = game.FindPlayer(g, strings.TrimSpace(nickname)).Clone()
+		return nil
+	})
+	if err != nil {
+		return DeliveryReport{}, err
+	}
+	return s.deliver([]*game.Player{player}), nil
 }
 func (s *Service) Snapshot(id string) (*game.Game, error) {
 	var snapshot *game.Game

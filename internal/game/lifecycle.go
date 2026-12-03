@@ -11,7 +11,7 @@ func (g *Game) ValidateCards() error {
 		return err
 	}
 	if !g.Dealt {
-		return fmt.Errorf("cards have not been generated; use /generate first")
+		return fmt.Errorf("cards have not been generated; players must use /join first")
 	}
 	for _, p := range g.Players {
 		for _, key := range AllStatKeys {
