@@ -1,4 +1,4 @@
-package main
+package discordbot
 
 import (
 	"github.com/bwmarrin/discordgo"
@@ -7,7 +7,7 @@ import (
 var commands = []*discordgo.ApplicationCommand{
 	{Name: "ping", Description: "Ping the bot"},
 	{Name: "whoami", Description: "Show your Discord user information"},
-	{Name: "upload", Description: "Upload a file with users to the server",
+	{Name: "upload", Description: "Upload character pools for a new game",
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Type:        discordgo.ApplicationCommandOptionAttachment,
@@ -18,20 +18,12 @@ var commands = []*discordgo.ApplicationCommand{
 		},
 	},
 	{Name: "players", Description: "Show the players on the server (admin only)"},
-	{Name: "join", Description: "Join the player to the nickname",
-		Options: []*discordgo.ApplicationCommandOption{
-			{
-				Type:        discordgo.ApplicationCommandOptionString,
-				Name:        "nickname",
-				Description: "Your player nickname",
-				Required:    true,
-			},
-		},
-	},
-	{Name: "generate", Description: "Generate character card for all the players (without sending, for admin only)"},
+	{Name: "join", Description: "Join before the game starts, view your card and receive it in DMs"},
 	{Name: "preview", Description: "Preview character card for all the players (without sending, for admin only)"},
-	{Name: "regenerate", Description: "Regenerate character card for all the players (without sending, for admin only)"},
-	{Name: "setstat", Description: "Set player`s stats (admin only)",
+	{Name: "regenerate", Description: "Regenerate cards or a group and send updated cards to DMs (admin only)", Options: []*discordgo.ApplicationCommandOption{
+		{Name: "target", Description: "Group to regenerate", Type: discordgo.ApplicationCommandOptionString, Required: true, Choices: append([]*discordgo.ApplicationCommandOptionChoice{{Name: "Все", Value: "all"}}, targetChoices()...)},
+	}},
+	{Name: "setstat", Description: "Update a player's stat and send their card to DMs (admin only)",
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Type:        discordgo.ApplicationCommandOptionString,
@@ -62,7 +54,7 @@ var commands = []*discordgo.ApplicationCommand{
 				Name:        "target",
 				Description: "Target stat to reroll",
 				Required:    true,
-				Choices:     statChoices(),
+				Choices:     targetChoices(),
 			},
 		},
 	},
@@ -107,10 +99,6 @@ func statChoices() []*discordgo.ApplicationCommandOptionChoice {
 }
 
 func registerCommands(s *discordgo.Session, appID string, guildID string) error {
-	for _, command := range commands {
-		if _, err := s.ApplicationCommandCreate(appID, guildID, command); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := s.ApplicationCommandBulkOverwrite(appID, guildID, commands)
+	return err
 }

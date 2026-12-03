@@ -1,9 +1,7 @@
-package main
+package game
 
-import (
-	"fmt"
-	"strings"
-)
+// MaxPlayers is the maximum number of participants in one game.
+const MaxPlayers = 12
 
 const (
 	StatGender     = "gender"
@@ -40,9 +38,9 @@ var RerollGroups = map[string][]string{
 }
 
 var PoolForStat = map[string]string{
-	StatGender:     "biology",
-	StatAge:        "biology",
-	StatFertility:  "biology",
+	StatGender:     "gender",
+	StatAge:        "age",
+	StatFertility:  "fertility",
 	StatHealth:     "health",
 	StatProfession: "profession",
 	StatHobby:      "hobby",
@@ -65,29 +63,9 @@ func (p *Player) Clone() *Player {
 	return &Player{Nickname: p.Nickname, DiscordID: p.DiscordID, Stats: t}
 }
 
-func formatStats(p *Player) string {
-	s := p.Stats
-	var b strings.Builder
-	b.WriteString("Твоя карточка\n\n")
-	fmt.Fprintf(&b, "Биология: %s, %s, %s \n", s[StatGender], s[StatAge], s[StatFertility])
-	fmt.Fprintf(&b, "Здоровье: %s \n", s[StatHealth])
-	fmt.Fprintf(&b, "Профессия: %s \n", s[StatProfession])
-	fmt.Fprintf(&b, "Хобби: %s \n", s[StatHobby])
-	fmt.Fprintf(&b, "Багаж: %s \n", s[StatBaggage])
-	fmt.Fprintf(&b, "Факт 1: %s \n", s[StatFact1])
-	fmt.Fprintf(&b, "Факт 2: %s \n", s[StatFact2])
-
-	return b.String()
-}
-
-func formatBoard(players []*Player) string {
-	if len(players) == 0 {
-		return "Нет игроков. Вызови команду /upload"
-	}
-	var b strings.Builder
-	b.WriteString("Карточки игроков\n\n")
-	for _, p := range players {
-		fmt.Fprintf(&b, "%s: %s\n", p.Nickname, formatStats(p))
-	}
-	return b.String()
+type Game struct {
+	Players []*Player           `json:"players"`
+	Pools   map[string][]string `json:"pools"`
+	Dealt   bool                `json:"dealt"`
+	Started bool                `json:"started"`
 }

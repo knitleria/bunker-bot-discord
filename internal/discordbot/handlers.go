@@ -1,0 +1,348 @@
+package discordbot
+
+import (
+	"fmt"
+	"log"
+	"strings"
+	"unicode/utf16"
+
+	"bunker_bot_discord/internal/game"
+
+	"github.com/bwmarrin/discordgo"
+)
+
+// Response state belongs to one interaction, never to the shared Bot.
+type interactionResponder struct {
+	session      *discordgo.Session
+	interaction  *discordgo.InteractionCreate
+	acknowledged bool
+}
+
+func (r *interactionResponder) respond(content string) error {
+	if r.acknowledged {
+		return r.editResponse(content)
+	}
+	chunks := splitResponse(content)
+	content = chunks[0]
+	err := r.session.InteractionRespond(r.interaction.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Content: content, Flags: discordgo.MessageFlagsEphemeral},
+	})
+	if err != nil {
+		log.Printf("Discord initial response failed: %v", err)
+		return err
+	}
+	r.acknowledged = true
+	return r.followups(chunks[1:])
+}
+
+func (r *interactionResponder) deferResponse() error {
+	if r.acknowledged {
+		return fmt.Errorf("interaction already acknowledged")
+	}
+	err := r.session.InteractionRespond(r.interaction.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
+	})
+	if err != nil {
+		log.Printf("Discord deferred response failed: %v", err)
+		return err
+	}
+	r.acknowledged = true
+	return nil
+}
+
+func (r *interactionResponder) editResponse(content string) error {
+	if !r.acknowledged {
+		return fmt.Errorf("interaction has not been acknowledged")
+	}
+	chunks := splitResponse(content)
+	content = chunks[0]
+	_, err := r.session.InteractionResponseEdit(r.interaction.Interaction, &discordgo.WebhookEdit{Content: &content})
+	if err != nil {
+		log.Printf("Discord response edit failed: %v", err)
+		return err
+	}
+	return r.followups(chunks[1:])
+}
+
+// Count UTF-16 units conservatively so non-BMP characters also fit Discord's limit.
+func splitResponse(content string) []string {
+	var chunks []string
+	start, units := 0, 0
+	for index, char := range content {
+		width := utf16.RuneLen(char)
+		if units+width > 1900 {
+			chunks = append(chunks, content[start:index])
+			start, units = index, 0
+		}
+		units += width
+	}
+	return append(chunks, content[start:])
+}
+
+func (r *interactionResponder) followups(chunks []string) error {
+	for _, content := range chunks {
+		if _, err := r.session.FollowupMessageCreate(r.interaction.Interaction, false, &discordgo.WebhookParams{Content: content, Flags: discordgo.MessageFlagsEphemeral}); err != nil {
+			log.Printf("Discord followup failed: %v", err)
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *Bot) onInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i == nil || i.Interaction == nil || i.Type != discordgo.InteractionApplicationCommand {
+		return
+	}
+	r := &interactionResponder{session: s, interaction: i}
+	defer func() {
+		if reason := recover(); reason != nil {
+			log.Printf("Panic handling interaction %s: %v", i.ID, reason)
+			r.respond("An internal error occurred. Please try again.")
+		}
+	}()
+
+	name := i.ApplicationCommandData().Name
+	if name != "whoami" && name != "ping" && i.GuildID == "" {
+		r.respond("This command can only be used in a server.")
+		return
+	}
+	switch name {
+	case "ping":
+		r.respond("Pong!")
+	case "send":
+		b.onSend(r)
+	case "start":
+		b.onStart(r)
+	case "reroll":
+		b.onReroll(r)
+	case "reset":
+		b.onReset(r)
+	case "whoami":
+		b.onWhoami(r)
+	case "upload":
+		b.onUpload(r)
+	case "players":
+		b.onPlayers(r)
+	case "mystats":
+		b.onMyStats(r)
+	case "join":
+		b.onJoin(r)
+	case "preview":
+		b.onPreview(r)
+	case "regenerate":
+		b.onRegenerate(r)
+	case "setstat":
+		b.onSetStat(r)
+	default:
+		r.respond("Unknown or unavailable command.")
+	}
+}
+
+func (b *Bot) isAdmin(i *discordgo.InteractionCreate) bool {
+	if i.Member == nil || i.Member.User == nil {
+		return false
+	}
+	return i.Member.Permissions&discordgo.PermissionAdministrator != 0 || b.Config.AdminUserIds[i.Member.User.ID]
+}
+
+func (b *Bot) requireAdmin(r *interactionResponder) bool {
+	if !b.isAdmin(r.interaction) {
+		r.respond("You are not authorized to use this command")
+		return false
+	}
+	return true
+}
+
+func options(i *discordgo.InteractionCreate) map[string]*discordgo.ApplicationCommandInteractionDataOption {
+	m := map[string]*discordgo.ApplicationCommandInteractionDataOption{}
+	for _, option := range i.ApplicationCommandData().Options {
+		if option != nil {
+			m[option.Name] = option
+		}
+	}
+	return m
+}
+
+func interactionUser(i *discordgo.InteractionCreate) *discordgo.User {
+	if i.Member != nil {
+		return i.Member.User
+	}
+	return i.User
+}
+
+func (b *Bot) onWhoami(r *interactionResponder) {
+	user := interactionUser(r.interaction)
+	if user == nil {
+		r.respond("Unable to identify your Discord user.")
+		return
+	}
+	r.respond(fmt.Sprintf("Your Discord user information:\nUsername: %s\nID: %s", user.Username, user.ID))
+}
+
+func (b *Bot) onUpload(r *interactionResponder) {
+	if !b.requireAdmin(r) {
+		return
+	}
+	i := r.interaction
+	option := options(i)["file"]
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionAttachment {
+		r.respond("Please attach a JSON config file.")
+		return
+	}
+	attID, ok := option.Value.(string)
+	resolved := i.ApplicationCommandData().Resolved
+	if !ok || attID == "" || resolved == nil || resolved.Attachments[attID] == nil || resolved.Attachments[attID].URL == "" {
+		r.respond("The config attachment is missing.")
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	data, err := downloadAttachment(resolved.Attachments[attID].URL)
+	if err != nil {
+		r.editResponse("Error downloading attachment: " + err.Error())
+		return
+	}
+	cf, err := game.ParseConfigFile(data)
+	if err != nil {
+		r.editResponse("Error parsing config: " + err.Error())
+		return
+	}
+	if err := b.service.Upload(i.GuildID, cf); err != nil {
+		r.editResponse("Error updating store: " + err.Error())
+		return
+	}
+	r.editResponse("Attachment downloaded successfully")
+}
+
+func (b *Bot) onPlayers(r *interactionResponder) {
+	if !b.requireAdmin(r) {
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	g, err := b.service.Snapshot(r.interaction.GuildID)
+	if err != nil {
+		r.editResponse("Error: " + err.Error())
+		return
+	}
+	var sb strings.Builder
+	fmt.Fprintln(&sb, "Players:")
+	for _, player := range g.Players {
+		status := "not linked"
+		if player.DiscordID != "" {
+			status = "linked"
+		}
+		fmt.Fprintf(&sb, "%s: %s\n", player.Nickname, status)
+	}
+	r.editResponse(sb.String())
+}
+
+func (b *Bot) onMyStats(r *interactionResponder) {
+	u := interactionUser(r.interaction)
+	if u == nil {
+		r.respond("Unable to identify your Discord user.")
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	p, err := b.service.MyStats(r.interaction.GuildID, u.ID)
+	if err != nil {
+		r.editResponse(err.Error())
+		return
+	}
+	r.editResponse(formatStats(p))
+}
+
+func (b *Bot) onJoin(r *interactionResponder) {
+	i := r.interaction
+	u := interactionUser(i)
+	if u == nil {
+		r.respond("Unable to identify your Discord user.")
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	p, report, err := b.service.Join(i.GuildID, u.Username, u.ID)
+	if err != nil {
+		r.editResponse("Error: " + err.Error())
+		return
+	}
+	r.editResponse("You have joined the game as " + p.Nickname + "\n\n" + formatStats(p) + "\n" + formatDeliveryReport(report))
+}
+
+func (b *Bot) onRegenerate(r *interactionResponder) {
+	if !b.requireAdmin(r) {
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	target, ok := stringOption(r.interaction, "target")
+	if !ok {
+		r.editResponse("Please provide a target group.")
+		return
+	}
+	report, err := b.service.Regenerate(r.interaction.GuildID, target)
+	if err != nil {
+		r.editResponse("Error: " + err.Error())
+		return
+	}
+	r.editResponse("Character cards regenerated and saved.\n" + formatDeliveryReport(report))
+}
+
+func (b *Bot) onPreview(r *interactionResponder) {
+	if !b.requireAdmin(r) {
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	g, err := b.service.Snapshot(r.interaction.GuildID)
+	if err != nil {
+		r.editResponse("Error: " + err.Error())
+		return
+	}
+	if !g.Dealt {
+		r.editResponse("Cards have not been generated. Players must use /join first.")
+		return
+	}
+	r.editResponse(formatBoard(g.Players))
+}
+
+func stringOption(i *discordgo.InteractionCreate, name string) (string, bool) {
+	option := options(i)[name]
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionString {
+		return "", false
+	}
+	value, ok := option.Value.(string)
+	value = strings.TrimSpace(value)
+	return value, ok && value != ""
+}
+
+func (b *Bot) onSetStat(r *interactionResponder) {
+	if !b.requireAdmin(r) {
+		return
+	}
+	nickname, nickOK := stringOption(r.interaction, "nickname")
+	stat, statOK := stringOption(r.interaction, "stat")
+	value, valueOK := stringOption(r.interaction, "value")
+	if !nickOK || !statOK || !valueOK {
+		r.respond("Please provide nickname, stat and a nonempty value.")
+		return
+	}
+	if err := r.deferResponse(); err != nil {
+		return
+	}
+	report, err := b.service.SetStat(r.interaction.GuildID, nickname, stat, value)
+	if err != nil {
+		r.editResponse("Error: " + err.Error())
+		return
+	}
+	r.editResponse("Character card updated successfully.\n" + formatDeliveryReport(report))
+}
